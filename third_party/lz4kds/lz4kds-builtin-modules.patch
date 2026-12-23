@@ -23,7 +23,7 @@ diff --git a/kernel/module/main.c b/kernel/module/main.c
 +#if IS_BUILTIN(CONFIG_CRYPTO_LZO)
 +		"lzo", "lzo_rle",
 +#endif
-+#if IS_BUILTIN(CONFIG_ZRAM)
++#if IS_BUILTIN(CONFIG_ZRAM) || IS_BUILTIN(CONFIG_CRYSTAL_HYBRIDSWAP)
 +		"zram",
 +#endif
 +#if IS_BUILTIN(CONFIG_ZSMALLOC)
