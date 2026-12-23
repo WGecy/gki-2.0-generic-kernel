@@ -87,7 +87,7 @@ env:
 
 jobs:
   build-kernel:
-    name: 编译内核 (${{ inputs.kernel_version }}${{ inputs.sub_level }})
+    name: 编译内核 (${{ inputs.kernel_version }}.${{ inputs.sub_level }})
     runs-on: ubuntu-latest
     timeout-minutes: 300
     env:

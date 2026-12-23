@@ -68,7 +68,7 @@ jobs:
           echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
 
   build-kernels-a15-6-6:
-    name: 编译 ${{ matrix.kernel_version }}${{ matrix.sub_level }}
+    name: 编译 ${{ matrix.kernel_version }}.${{ matrix.sub_level }}
     needs: prepare-matrix
     strategy:
       fail-fast: false

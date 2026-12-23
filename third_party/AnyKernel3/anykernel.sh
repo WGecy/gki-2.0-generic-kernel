@@ -16,7 +16,7 @@ device.name2=
 device.name3=
 device.name4=
 device.name5=
-supported.versions=15
+supported.versions=
 supported.patchlevels=
 supported.vendorpatchlevels=
 keycheck.timeout=10
@@ -34,12 +34,10 @@ no_magisk_check=1
 # import functions/variables and setup patching - see for reference (DO NOT REMOVE)
 . tools/ak3-core.sh
 
-# The packaged image is built only for GKI 2.0 android15-6.6 with 4 KiB
-# pages.  The backend also enforces supported.versions=15 against the
-# installed /system/build.prop.  Refuse every other running kernel: the old
-# wildcard template accepted 5.10/5.15/6.1/6.12 and even other 6.6 KMIs.
+# Target the GKI 2.0 android15-6.6 KMI with 4 KiB pages.  supported.versions
+# stays empty deliberately: Android/HyperOS userspace upgrades can keep the
+# same GKI KMI, so only the running kernel's KMI/page-size is checked.
 kernel_release="$(uname -r 2>/dev/null)"
-android_release="$(getprop ro.build.version.release 2>/dev/null)"
 case "$kernel_release" in
     6.6.*-android15-*4k*) target_kernel=true ;;
     *) target_kernel=false ;;
@@ -47,7 +45,6 @@ esac
 
 ui_print " " "Target kernel: GKI 2.0 android15-6.6 (4 KiB pages)"
 ui_print " " "Running kernel: ${kernel_release:-unknown}"
-ui_print " " "Android release: ${android_release:-unknown}"
 if [ "$target_kernel" != true ]; then
     abort " " "Unsupported kernel. This image requires an android15-6.6 4K kernel. Aborting..."
 fi
