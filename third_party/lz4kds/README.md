@@ -5,7 +5,7 @@
 取代旧版 `crypto/lz4kd` + 通用 ACK zram 的 LZ4KD-only 方案。新方案开机默认压缩算法为 **`lz4kds`**，
 同时启用 **SDDC** 跨页相似性去重（`REF / ALIAS / DELTA`）。
 
-> **验证状态（重要）**：下面的构建/QEMU 记录是提交 `890de12`（本次审计加固之前）的历史结果。加固后的源码尚未重新跑 clang-19 内核构建或 QEMU，需重新执行 CI 后才能把这些结论用于新产物；本机只完成了静态审查、脚本语法检查和宿主侧小范围测试（见“本地审计加固”）。
+> **验证状态（重要）**：下面的 QEMU 记录是提交 `890de12`（本次审计加固之前）的历史结果，不代表加固后固件的真机或运行稳定性。加固后的提交 `d1fbe7e` 已通过 GitHub Actions run [51333190627](https://github.com/WGecy/gki-2.0-generic-kernel/actions/runs/51333190627) 的 clang-19 完整 Image 构建、配置/符号断言、宿主回归（`ordinary_roundtrips=1231 delta_roundtrips=400 failures=0`）和 AnyKernel3 打包；**加固后的 QEMU 与真机长稳尚未重跑**。
 >
 > 加固前驱动已在 GitHub Actions 上针对 ACK 6.6.158 + 本项目 84 个补丁 + 完整集成脚本用 clang-19 完整编译并产出可刷 `Image`（run [51304673292](https://github.com/WGecy/gki-2.0-generic-kernel/actions/runs/51304673292)）；
 > 并用该 `Image` 在 QEMU aarch64 `virt` 上真正启动，验证了内建初始化、默认 `[lz4kds]`、SDDC `REF/ALIAS/DELTA` 转换与 ALIAS/DELTA 精确读回（run [51311219942](https://github.com/WGecy/gki-2.0-generic-kernel/actions/runs/51311219942)）。
@@ -108,7 +108,7 @@ drivers/block/crystal_hybridswap/zram_drv.c:1353:7: error: call to undeclared fu
 - **zram 生命周期与 ABI**（`zram_drv.c`、`Kconfig`）：`disksize_store()` 失败只销毁压缩实例，不再清空算法配置名；设备销毁时再释放配置字符串，reset 保留次级算法配置；`recomp_algorithm_show` 全程持读锁。驱动仅支持内建 `bool=y`，Kconfig 默认算法改为 `lz4kds`。`ZRAM_MULTI_COMP` 仍默认关闭，缺失的重压缩节点已在上述表格说明。
 - **ZMS GC 策略**（`zram_drv.c`）：充电门控改用 `power_supply_is_system_supplied()`；`-EAGAIN` 续跑改用 `mod_delayed_work()` 提前已存在的周期定时器；pending 在执行前清零，执行中到达的新请求可重新排队。
 - **写回策略与整数校验**（`zram_drv.c`、`core.c`、`param.c`）：native ALIAS/DELTA 的 `ZRAM_HUGE` 按逻辑 `target_size` 判定；部分写回失败不再被正数 `written_pages` 覆盖为成功；自动写回成功/无数据/错误各记账一次，消除重复；`dev_life` 拒绝 `>INT_MAX`，`zram_increase` 拒绝左移溢出。
-- **测试状态**：上述为静态审计修复；加固后尚未重新执行 clang-19 内核完整构建、KUnit/QEMU 或真机长稳。已新增 `scripts/test-lz4kd-host.sh`（`tests/host/`）用宿主 GCC 对实际标量编解码源码做回归，本次本地运行结果为 `ordinary_roundtrips=1231 delta_roundtrips=400 failures=0`；它只验证纯 codec，不验证内核并发/内存管理。合并前必须重新跑 `.github/workflows/build.yml`（现已加入该宿主测试步骤）与目标设备验证，且 KUnit 目前仍默认不启用。
+- **测试状态**：加固后已在 GitHub Actions run [51333190627](https://github.com/WGecy/gki-2.0-generic-kernel/actions/runs/51333190627) 通过 clang-19 完整构建，构建前宿主回归为 `ordinary_roundtrips=1231 delta_roundtrips=400 failures=0`；`scripts/test-lz4kd-host.sh`（`tests/host/`）只验证纯 codec，不验证内核并发/内存管理。加固后的 KUnit/QEMU、ZMS 写回、断电和真机长稳仍未执行，KUnit 目前默认不启用。
 ## 最终 defconfig 配置（LZ4KDS 启用时）
 
 ```text
