@@ -127,7 +127,10 @@ jobs:
             [[ "$INPUT_CUSTOM_SUFFIX" =~ ^[-A-Za-z0-9._+]+$ ]] || fail 'custom_suffix 仅允许字母、数字和 ._+-'
           fi
           if [ "$INPUT_BUILD_TIME" != 'N' ]; then
-            [[ "$INPUT_BUILD_TIME" =~ ^[-A-Za-z0-9:,._+ ]{1,64}$ ]] || fail 'build_time 含非法字符或过长'
+            # Keep the regex in a variable: a literal space in an unquoted [[ =~ ]]
+            # pattern is tokenized differently by the runner's Bash.
+            BUILD_TIME_RE='^[-A-Za-z0-9:,._+[:space:]]{1,64}$'
+            [[ "$INPUT_BUILD_TIME" =~ $BUILD_TIME_RE ]] || fail 'build_time 含非法字符或过长'
           fi
           echo "====================================================="
           printf ' Android 版本 : %s\n' "$INPUT_ANDROID_VERSION"
