@@ -1063,6 +1063,14 @@ crystal_hybridswap_memcg_get(struct cgroup_subsys_state *css, bool create)
 	entry = memcg_find_locked(css);
 	if (entry || !create)
 		goto out;
+	/*
+	 * Entries own css_get() references and are only reclaimed by the css
+	 * offline hook.  In GKI safe mode that hook is not registered, so
+	 * allocating here would leak kernel heap and pin every touched cgroup
+	 * until reboot.  Fail creation closed instead.
+	 */
+	if (!memcg_css_offline_hook_registered)
+		goto out;
 
 	entry = kzalloc(sizeof(*entry), GFP_KERNEL);
 	if (!entry)
@@ -2595,31 +2603,24 @@ int crystal_hybridswap_memcg_init(void)
 	memcg_css_offline_hook_registered = false;
 
 	/*
-	 * 在 Android GKI 6.1 (开启 CONFIG_CFI_CLANG) 环境下，
-	 * 独立动态模块注册全局 vendor hook 会在进程创建时触发 kCFI failure panic。
-	 * 此处跳过 hook 注册，走内置的 safe fallback 流程。
+	 * Upstream registers vendor hooks only in its vendor-tree variant.
+	 * The GKI port deliberately skips them to avoid kCFI mismatch, but the
+	 * entries created by these per-memcg files are only reclaimed by the
+	 * (unregistered) offline hook.  Exposing the files would therefore make
+	 * every cgroup that touches one leak an entry, a css reference and its
+	 * name until reboot.  Keep the whole per-memcg ABI disabled unless a real
+	 * lifecycle callback is wired up above.
 	 */
-	chs_log(CHS_LOG_INFO, "GKI safe mode: skip vendor hooks to avoid kCFI mismatch\n");
+	if (!memcg_css_offline_hook_registered) {
+		chs_log(CHS_LOG_WARN,
+			"GKI safe mode: per-memcg hybridswap ABI disabled (no offline lifecycle hook)\n");
+		return 0;
+	}
+
 	ret = cgroup_add_legacy_cftypes(&memory_cgrp_subsys,
 					crystal_hybridswap_memcg_files);
-	if (ret) {
-		if (READ_ONCE(force_shrink_anon_hook_registered)) {
-			unregister_trace_android_vh_tune_scan_type(
-					memcg_force_shrink_tune_scan_type, NULL);
-			WRITE_ONCE(force_shrink_anon_hook_registered, false);
-		}
-		if (memcg_cgroup_attach_hook_registered) {
-			unregister_trace_android_vh_cgroup_attach(memcg_cgroup_attach,
-								  NULL);
-			memcg_cgroup_attach_hook_registered = false;
-		}
-		if (memcg_css_offline_hook_registered) {
-			unregister_trace_android_vh_mem_cgroup_css_offline(
-					memcg_css_offline, NULL);
-			memcg_css_offline_hook_registered = false;
-		}
+	if (ret)
 		return ret;
-	}
 
 	memcg_cftypes_registered = true;
 	return 0;

@@ -5,7 +5,9 @@
 取代旧版 `crypto/lz4kd` + 通用 ACK zram 的 LZ4KD-only 方案。新方案开机默认压缩算法为 **`lz4kds`**，
 同时启用 **SDDC** 跨页相似性去重（`REF / ALIAS / DELTA`）。
 
-> **验证状态（重要）**：驱动已在 GitHub Actions 上针对 ACK 6.6.158 + 本项目 84 个补丁 + 完整集成脚本用 clang-19 完整编译并产出可刷 `Image`（run [51304673292](https://github.com/WGecy/gki-2.0-generic-kernel/actions/runs/51304673292)）；
+> **验证状态（重要）**：下面的构建/QEMU 记录是提交 `890de12`（本次审计加固之前）的历史结果。加固后的源码尚未重新跑 clang-19 内核构建或 QEMU，需重新执行 CI 后才能把这些结论用于新产物；本机只完成了静态审查、脚本语法检查和宿主侧小范围测试（见“本地审计加固”）。
+>
+> 加固前驱动已在 GitHub Actions 上针对 ACK 6.6.158 + 本项目 84 个补丁 + 完整集成脚本用 clang-19 完整编译并产出可刷 `Image`（run [51304673292](https://github.com/WGecy/gki-2.0-generic-kernel/actions/runs/51304673292)）；
 > 并用该 `Image` 在 QEMU aarch64 `virt` 上真正启动，验证了内建初始化、默认 `[lz4kds]`、SDDC `REF/ALIAS/DELTA` 转换与 ALIAS/DELTA 精确读回（run [51311219942](https://github.com/WGecy/gki-2.0-generic-kernel/actions/runs/51311219942)）。
 > **尚未刷入 GKI 2.0 真机**：真实 OEM first-stage init/厂商模块加载、开机 zram swap 建立、长时间压力下的稳定性需在目标设备上最终确认。
 > 原参考项目 README 所述的真机数据（6.1、9.15 GB → 2.41 GB 等）属于上游 6.1 LKM 版本，不是本 6.6 内建移植的实测结论；QEMU 的合成负载也不是真机收益数据。
@@ -16,7 +18,7 @@
 - 固定提交：`ce913f7a553169f1bf5eaa301bcb59001ee5305b`（`main`，2026-12-23 拉取）
 - 本目录 `crystal_hybridswap/` 为该提交 `drivers/crystal_hybridswap/` 的完整源码副本（保留 `sddc/DESIGN.md` 与 KUnit 测试源码），
   `include/linux/crystal_hybridswap.h` 为 `include/linux/` 同名文件，`LICENSE` 与 `UPSTREAM-README.md` 原样保留。
-- 相对上游的唯一源码改动见下节“6.6 迁移改动”；`sddc/` 下 SDDC 与 LZ4KD 编解码源码逐字节未改。
+- 刚导入时相对上游只有 `zram_drv.c` 的 `check_charging_state()` 兼容改动，`sddc/` 与 LZ4KD 源码逐字节保留。后续按项目审计结论在本地加入了并发、完整性、整数与资源生命周期加固，修改范围见“本地审计加固”；不再宣称整个目录与上游仅差一处。
 - 授权：上游驱动源码遵循 GPL-2.0（`LICENSE` / 各文件 SPDX / `MODULE_LICENSE("GPL")`）。上游 README 提及的
   Huawei LZ4KD 版权与许可声明随源码保留，再次分发前请自行核对。
 
@@ -30,7 +32,7 @@
 | `sddc/crystal_sddc.c` / `.h` | SDDC 管理器：候选发现、哈希索引、不可变引用 `REF`、精确别名 `ALIAS`、`DELTA` 线格式提交/解码、ZMS 原生写回、`sddc_stat` 统计；包含上游已修复的 6.1 XArray `XA_ZERO_ENTRY` 处理 |
 | `sddc/crystal_sddc_codec.c` / `.h` | 私有 LZ4KD codec 封装：4 KiB 普通编码、8 KiB ref+current delta window 的 delta 编解码 |
 | `sddc/lz4kd/*` | LZ4KD 普通/ delta 编解码器（`lz4kd_encode.c`、`lz4kd_encode_delta.c`、`lz4kd_decode.c` 等） |
-| `zram_drv.c` / `zram_drv.h` | 私有 zram 数据面：兼容上游 zram0/zram-control/sysfs（`comp_algorithm`、`recomp_algorithm`、`mm_stat`、`mem_limit` 等）并接入 SDDC 的读写/释放/重压缩/写回路径，新增 `sddc_stat` 等节点 |
+| `zram_drv.c` / `zram_drv.h` | 私有 zram 数据面：提供 zram0/zram-control 与基础 sysfs（`comp_algorithm`、`mm_stat`、`mem_limit`、`writeback_limit` 等），接入 SDDC 的读写/释放/重压缩/写回路径，新增 `sddc_stat` 等节点。`ZRAM_MULTI_COMP` 默认 `n`，因此 `recomp_algorithm`/`recompress` 等节点默认不存在，不是完整 drop-in ABI |
 | `zms.c` / `zms.h` | Crystal ZMS：存放在 RAM 中的元数据 + 写回后端设备时的紧凑打包（ZRAM 写回数据面） |
 | `core.c` / `memcg.c` / `param.c` / `pressure.c` / `stats.c` / `zram_bridge.c` | 参考项目的 hybridswap 框架：memcg 策略、压力通知、自动/手动写回、统计与参数；内建后同样被编译，未使用的用户态接口保持参考实现默认值 |
 
@@ -55,8 +57,7 @@
 drivers/block/crystal_hybridswap/zram_drv.c:1353:7: error: call to undeclared function 'check_charging_state'
 ```
 
-迁移后去掉版本上限判断，泛型 6.6 始终使用恒 `true` 的兼容桩（见 `zram_drv.c` 中 `6.6 migration` 注释）；
-ZMS GC 的挂起保护仍由紧邻的 `crystal_hybridswap_system_sleeping()` 负责，不改变 SDDC/LZ4KD 行为。这是唯一需要修改驱动源码的编译/链接阻断点。
+迁移时先用过恒 `true` 兼容桩；审计后已改为调用 ACK 导出的 `power_supply_is_system_supplied()`：外接电源供电时允许 ZMS 后台 GC，电池供电默认不跑；内核无法提供电源信息时也保守关闭。需要调试或自定义策略时可设模块参数 `zms_gc_on_battery=1`（root sysfs，默认 0）。ZMS GC 的挂起保护仍由 `crystal_hybridswap_system_sleeping()` 负责。电源策略细节和加固后的其他改动见下节。
 
 ### 2. 6.6 API 分支核对（无需改动，已编译验证）
 
@@ -67,9 +68,8 @@ ZMS GC 的挂起保护仍由紧邻的 `crystal_hybridswap_system_sleeping()` 负
 - `zms.c`：`percpu_counter_init_many()/destroy_many()` 在 `>=6.5` 使用内核原生实现；
 - `zram_drv.c` / `crystal_hybridswap_internal.h`：`>=6.4` 的 `struct class` const 限定与 `zs_lookup_class_index()` 原生路径。
 
-模块方式（`CONFIG_CRYSTAL_HYBRIDSWAP=m`，对象文件与代码生成目标和内建相同）先逐文件编译并链接为 `zram.ko`，零编译错误；
-随后最终内建配置（`=y`，`CONFIG_ZRAM` 关闭）完整编译 `vmlinux`/`Image`，`Image` 在 QEMU `virt` 上启动并实际跑通 LZ4KDS + SDDC。
-上述路径均在 6.6.158 目标树（ACK 6.6 + 本项目稳定补丁）上由 clang-19 编译；`check_charging_state` 的错误只在 6.6 出现，修复后内建完整链接无未定义符号。
+迁移初期曾用模块方式（`=m`）逐文件编译验证；该结果属于加固前上游形态。审计发现模块退出路径无法安全处理仍被占用的设备，因此现在 Kconfig 将驱动声明为 `bool`，只支持内建 `=y`，集成脚本和 CI 也只构建 monolithic `Image`。
+加固前的最终内建配置（`CONFIG_ZRAM` 关闭）曾在 clang-19 下完整编译并在 QEMU `virt` 启动跑通 LZ4KDS + SDDC；加固后必须重新过 CI，不能沿用旧结论作为新源码的编译证明。
 
 ### 3. 集成形态：由外挂 6.1 LKM 改为 6.6 内建私有 zram
 
@@ -91,11 +91,24 @@ ZMS GC 的挂起保护仍由紧邻的 `crystal_hybridswap_system_sleeping()` 负
 ### 4. 保留未改的参考算法行为
 
 - SDDC 对 `XA_ZERO_ENTRY` 的处理（参考仓库已修复的 4 处安装/释放/发布点）原样保留；
-- 6.1 的 XArray 语义在 6.6 仍需同样防御，本迁移未改 `sddc/crystal_sddc.c`；
+- 6.1 的 XArray 语义在 6.6 仍需同样防御；原始迁移未改 `sddc/crystal_sddc.c`，审计后的本地修复见下节；
 - 写回 ZMS 的原生 `DELTA`/`ALIAS` 支持由 `CONFIG_CRYSTAL_HYBRIDSWAP_SDDC_ZMS_NATIVE=y` 启用（参考默认），即使不配置 `backing_dev` 也只影响未使用的写回路径；
 - LZ4KD NEON 源码按上游 `Makefile` 未启用内核态 NEON（对齐原版模块，避免 FPSIMD 冲突），仅编译标量编码/解码与 delta 路径；
 - KUnit 测试源码 `sddc/crystal_sddc_codec_test.c` 随目录保留，参考 Kconfig 默认 `CRYSTAL_HYBRIDSWAP_SDDC_KUNIT_TEST=n`，本集成未启用、未执行。
 
+
+## 本地审计加固（2026-12-23）
+
+下列改动不是上游 `ce913f7` 的原样内容，重新同步上游时不可直接覆盖：
+
+- **SDDC 生命周期与完整性**（`sddc/crystal_sddc.c`）：转换提交成功后额外 pin 住 `ref`，直到索引提升完成，消除源/目标槽并发释放造成的 UAF 窗口；页哈希不匹配现在使读取返回 `-EIO`，不再只记日志后交付损坏页；delta proof 增加 `memcmp` 全页内容比较。
+- **LZ4KD 解码器**（`sddc/lz4kd/lz4kd_decode.c`）：小 offset（2..15）重复串不再对重叠区间调用 `memcpy`，改为从已生成前缀按倍增块严格非重叠展开，避免 C UB 在特定编译器/架构下静默解错。
+- **GKI memcg 策略**（`memcg.c`）：GKI safe mode 没有注册 offline 生命周期 hook，因此不创建会 `css_get()` 的条目，也不注册依赖条目的 per-memcg cftype（`memory.app_uid`、`force_*`、memcg 版 `avail_buffers/erm_avail_buffer` 等）。这些节点在通用 GKI 构建中不存在；这是为避免内核堆/css 永久泄漏而主动关闭，不是加载失败。全局 hybridswap 写回与 zram 数据面不受影响。
+- **ZMS 加载**（`zms.c/.h`）：每个批量加载项必须声明实际 `dst_capacity`；对象大小/代际在拷贝前验证，超过预期大小返回 `-EIO` 且目的缓冲零写入；预取传入 cookie generation，复用/陈旧句柄返回 `-ESTALE`；块冻结时的无界 `cond_resched()` 忙等改为有界短睡眠重试。
+- **zram 生命周期与 ABI**（`zram_drv.c`、`Kconfig`）：`disksize_store()` 失败只销毁压缩实例，不再清空算法配置名；设备销毁时再释放配置字符串，reset 保留次级算法配置；`recomp_algorithm_show` 全程持读锁。驱动仅支持内建 `bool=y`，Kconfig 默认算法改为 `lz4kds`。`ZRAM_MULTI_COMP` 仍默认关闭，缺失的重压缩节点已在上述表格说明。
+- **ZMS GC 策略**（`zram_drv.c`）：充电门控改用 `power_supply_is_system_supplied()`；`-EAGAIN` 续跑改用 `mod_delayed_work()` 提前已存在的周期定时器；pending 在执行前清零，执行中到达的新请求可重新排队。
+- **写回策略与整数校验**（`zram_drv.c`、`core.c`、`param.c`）：native ALIAS/DELTA 的 `ZRAM_HUGE` 按逻辑 `target_size` 判定；部分写回失败不再被正数 `written_pages` 覆盖为成功；自动写回成功/无数据/错误各记账一次，消除重复；`dev_life` 拒绝 `>INT_MAX`，`zram_increase` 拒绝左移溢出。
+- **测试状态**：上述为静态审计修复；加固后尚未重新执行 clang-19 内核完整构建、KUnit/QEMU 或真机长稳。已新增 `scripts/test-lz4kd-host.sh`（`tests/host/`）用宿主 GCC 对实际标量编解码源码做回归，本次本地运行结果为 `ordinary_roundtrips=1231 delta_roundtrips=400 failures=0`；它只验证纯 codec，不验证内核并发/内存管理。合并前必须重新跑 `.github/workflows/build.yml`（现已加入该宿主测试步骤）与目标设备验证，且 KUnit 目前仍默认不启用。
 ## 最终 defconfig 配置（LZ4KDS 启用时）
 
 ```text
@@ -130,7 +143,7 @@ bash scripts/ci-integrate.sh --gki-root "$GKI_ROOT"
 - `Makefile` 的 `sddc/lz4kd/lz4kd_encode_delta.o`、`sddc/crystal_sddc.o`；
 - `zcomp.c` 的 `lz4kds_backend_compress_delta`、`"lz4kds"`；
 - `sddc/crystal_sddc.c` 的 `crystal_sddc_create`、`CRYSTAL_SDDC_DELTA`；LZ4KD delta 编解码函数；
-- `zram_drv.c` 的 `CONFIG_CRYSTAL_HYBRIDSWAP_ZRAM_DEF_COMP` 与 6.6 `check_charging_state` 兼容桩；
+- `zram_drv.c` 的 `CONFIG_CRYSTAL_HYBRIDSWAP_ZRAM_DEF_COMP`、电源状态充电门控、实例/配置分离清理；`memcg.c` 的 GKI safe-mode 防护；`zms.c` 的 `zms_load_ref_checked`；`crystal_sddc.c` 的提交后引用存活保护；
 - `kernel/module/main.c` 的 `builtin_module_shadowed`、加载分支、日志串及覆盖 `CONFIG_CRYSTAL_HYBRIDSWAP` 的 `zram` 条件。
 
 `.github/workflows/build.yml` 在生成 `.config` 后额外断言全部 `CONFIG_CRYSTAL_HYBRIDSWAP*`、`# CONFIG_ZRAM is not set`、`CONFIG_ZSMALLOC` 非 `=m`、
@@ -144,7 +157,7 @@ bash scripts/ci-integrate.sh --gki-root "$GKI_ROOT"
 
 | 阶段 | 结果 |
 | --- | --- |
-| 模块方式编译（`CONFIG_CRYSTAL_HYBRIDSWAP=m`，ACK 基线 448c303，clang-19，arm64） | 14 个对象 + `zram.o`/`zram.ko` 链接，`BUILD_OK`，无编译错误/警告；该步未生成 `Module.symvers`，modpost 未定义符号警告属外挂模块缺基线 symvers，最终以内建完整链接为准 |
+| 模块方式编译（历史：加固前 `=m`，ACK 基线 448c303，clang-19，arm64） | 当时记录为 `BUILD_OK`；当前 Kconfig 已改为仅内建 `bool`，不再支持或验证模块构建 |
 | 内建完整构建（`=y`，ACK 6.6.158 + 84 patches + BakaSU/fusebpf/SUSFS/ADIOS/Unicode/LZ4KDS+SDDC，clang-19/LTO+AutoFDO） | **成功**：run [51304673292](https://github.com/WGecy/gki-2.0-generic-kernel/actions/runs/51304673292)，`kernel.release = 6.6.158-android15-8-4k`，`Image` 45 MiB，AnyKernel3 artifact 约 47.9 MB；`剩余 =m 配置项: 17`；defconfig 与产物符号/字符串断言全部通过 |
 | QEMU aarch64 `virt`（TCG，2 vCPU/2 GiB）启动上面构建的**同一 `Image`**，Alpine 3.25.1 initramfs | **成功**：run [51311219942](https://github.com/WGecy/gki-2.0-generic-kernel/actions/runs/51311219942)，`QEMU_SMOKE_PASS`。`uname` 为 `6.6.158-android15-8-4k #1 SMP PREEMPT ... aarch64`；dmesg 有 `zram: Added device: zram0` 与 `crystal_hybridswap: zram data plane compatibility framework initialized`；`comp_algorithm` 为 `lzo lzo-rle lz4 lz4kd [lz4kds] deflate zstd` |
 
@@ -186,6 +199,6 @@ cat /sys/block/zram0/sddc_stat
 ## 更新上游源码
 
 1. 用新的上游 `drivers/crystal_hybridswap/` 覆盖本目录 `crystal_hybridswap/`，同步 `include/linux/crystal_hybridswap.h`、`LICENSE`、`UPSTREAM-README.md`，更新本文件固定提交号；
-2. 重新应用 `zram_drv.c` 的 `check_charging_state()` 6.6 兼容桩（确认新上游是否已自行兼容 6.6）；
+2. 逐项重新应用“本地审计加固”中的修改（或将本地加固维护成独立可重放 patch 队列），确认新上游是否已修复同样问题；不要只重新套用旧的 `check_charging_state()` 桩；
 3. 若上游改动了 XArray / zcomp backend_ops / sysfs 名称，运行 `.github/workflows/build.yml` 的完整构建并按输出更新 `scripts/ci-integrate.sh` 的校验标记；
 4. `lz4kds-builtin-modules.patch` 只在 `kernel/module/main.c` 上下文随 ACK 稳定补丁变化时需要重生成。

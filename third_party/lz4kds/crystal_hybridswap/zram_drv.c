@@ -42,6 +42,7 @@
 #include <linux/debugfs.h>
 #include <linux/cpuhotplug.h>
 #include <linux/part_stat.h>
+#include <linux/power_supply.h>
 
 #include "zram_drv.h"
 #include "crystal_hybridswap_internal.h"
@@ -53,14 +54,22 @@
 #endif
 
 /*
- * 6.6 migration: generic ACK 6.6 does not provide the vendor
- * check_charging_state() helper (absent from both headers and symbol
- * tables).  Keep the 6.1-era stub for every kernel version; suspend is
- * already handled by crystal_hybridswap_system_sleeping() above.
+ * 6.6 migration: generic ACK 6.6 has no vendor check_charging_state().
+ * Use the exported power-supply class query instead of the old unconditional
+ * stub so ZMS background GC does not run on battery by default.  If the
+ * kernel has no usable power-supply information, the policy is conservative
+ * (no GC) unless the privileged zms_gc_on_battery parameter is enabled.
  */
+static bool zram_zms_gc_on_battery;
+module_param_named(zms_gc_on_battery, zram_zms_gc_on_battery, bool, 0644);
+MODULE_PARM_DESC(zms_gc_on_battery,
+		 "Allow ZMS background GC while running on battery (default: off)");
+
 static inline bool check_charging_state(void)
 {
-	return true;
+	int supplied = power_supply_is_system_supplied();
+
+	return supplied > 0 || zram_zms_gc_on_battery;
 }
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
@@ -1430,8 +1439,13 @@ static void zram_zms_gc_workfn(struct work_struct *work)
 	struct zram *zram = container_of(work, struct zram, zms_gc_work);
 	int ret = 0;
 
+	/*
+	 * Clear pending before running, not after: a request arriving while this
+	 * instance executes must be able to set pending and requeue the work.
+	 */
+	atomic_set(&zram->zms_gc_pending, 0);
 	if (READ_ONCE(zram->zms_gc_stopping))
-		goto out;
+		return;
 
 	if (down_read_trylock(&zram->init_lock)) {
 		if (!READ_ONCE(zram->zms_gc_stopping) && init_done(zram))
@@ -1439,12 +1453,15 @@ static void zram_zms_gc_workfn(struct work_struct *work)
 		up_read(&zram->init_lock);
 	}
 
-out:
-	atomic_set(&zram->zms_gc_pending, 0);
 	if (ret == -EAGAIN && !READ_ONCE(zram->zms_gc_stopping)) {
-		queue_delayed_work(system_unbound_wq,
-				   &zram->zms_gc_periodic_work,
-				   msecs_to_jiffies(ZRAM_ZMS_GC_CONTINUE_DELAY_MS));
+		/*
+		 * The periodic delayed work is normally already pending, so
+		 * queue_delayed_work() would silently leave its 15s expiry in
+		 * place.  mod_delayed_work() actually pulls the retry forward.
+		 */
+		mod_delayed_work(system_unbound_wq,
+				 &zram->zms_gc_periodic_work,
+				 msecs_to_jiffies(ZRAM_ZMS_GC_CONTINUE_DELAY_MS));
 	}
 }
 
@@ -1453,20 +1470,23 @@ static void zram_zms_gc_periodic_workfn(struct work_struct *work)
 	struct delayed_work *dwork = to_delayed_work(work);
 	struct zram *zram = container_of(dwork, struct zram,
 					 zms_gc_periodic_work);
+	int ret = 0;
 
 	if (READ_ONCE(zram->zms_gc_stopping))
 		return;
 
 	if (down_read_trylock(&zram->init_lock)) {
 		if (!READ_ONCE(zram->zms_gc_stopping) && init_done(zram))
-			zram_zms_gc_run_locked(zram, "periodic");
+			ret = zram_zms_gc_run_locked(zram, "periodic");
 		up_read(&zram->init_lock);
 	}
 
 	if (!READ_ONCE(zram->zms_gc_stopping))
-		queue_delayed_work(system_unbound_wq,
-				   &zram->zms_gc_periodic_work,
-				   ZRAM_ZMS_GC_PERIODIC_INTERVAL);
+		mod_delayed_work(system_unbound_wq,
+				 &zram->zms_gc_periodic_work,
+				 ret == -EAGAIN ?
+				 msecs_to_jiffies(ZRAM_ZMS_GC_CONTINUE_DELAY_MS) :
+				 ZRAM_ZMS_GC_PERIODIC_INTERVAL);
 }
 
 static void zram_zms_schedule_gc(struct zram *zram)
@@ -2159,9 +2179,17 @@ scan_next:
 
 				wb_memcg_id = zram->table[cur_index].memcg_id;
 				prio = zram_get_priority(zram, cur_index);
+				/*
+				 * Native ALIAS/DELTA objects store compact wire bytes, so
+				 * item->size is not the logical stream size.  Decide huge from
+				 * the SDDC logical target for native writeback; for flattened
+				 * managed objects item->size is the ordinary stream again.
+				 */
 				huge = zram_test_flag(zram, cur_index, ZRAM_HUGE) ||
-					(item->snapshot.sddc.kind != CRYSTAL_SDDC_NONE &&
-					 item->size == PAGE_SIZE);
+					(item->native_sddc ?
+					 item->snapshot.sddc.target_size == PAGE_SIZE :
+					 (item->snapshot.sddc.kind != CRYSTAL_SDDC_NONE &&
+					  item->size == PAGE_SIZE));
 				incompressible = zram_test_flag(zram, cur_index,
 								ZRAM_INCOMPRESSIBLE);
 				if (item->native_sddc &&
@@ -3048,12 +3076,18 @@ static void comp_algorithm_set(struct zram *zram, u32 prio, const char *alg)
 	zram->comp_algs[prio] = alg;
 }
 
+static ssize_t __comp_algorithm_show_locked(struct zram *zram, u32 prio,
+					   char *buf)
+{
+	return zcomp_available_show(zram->comp_algs[prio], buf);
+}
+
 static ssize_t __comp_algorithm_show(struct zram *zram, u32 prio, char *buf)
 {
 	ssize_t sz;
 
 	down_read(&zram->init_lock);
-	sz = zcomp_available_show(zram->comp_algs[prio], buf);
+	sz = __comp_algorithm_show_locked(zram, prio, buf);
 	up_read(&zram->init_lock);
 
 	return sz;
@@ -3138,13 +3172,16 @@ static ssize_t recomp_algorithm_show(struct device *dev,
 	ssize_t sz = 0;
 	u32 prio;
 
+	/* Hold one read reference across the check, formatting and store fence. */
+	down_read(&zram->init_lock);
 	for (prio = ZRAM_SECONDARY_COMP; prio < ZRAM_MAX_COMPS; prio++) {
 		if (!zram->comp_algs[prio])
 			continue;
 
 		sz += scnprintf(buf + sz, PAGE_SIZE - sz - 2, "#%d: ", prio);
-		sz += __comp_algorithm_show(zram, prio, buf + sz);
+		sz += __comp_algorithm_show_locked(zram, prio, buf + sz);
 	}
+	up_read(&zram->init_lock);
 
 	return sz;
 }
@@ -4426,8 +4463,11 @@ static int zram_prefetch_selected_items(struct zram *zram,
 				loads[load_count].handle = items[i].cookie.handle;
 				loads[load_count].dst =
 					(char *)payload_buf + items[i].payload_offset;
+				loads[load_count].dst_capacity =
+					items[i].snapshot.size;
 				loads[load_count].expected_size =
 					items[i].snapshot.size;
+				loads[load_count].cookie = items[i].cookie;
 				load_count++;
 				continue;
 			} else if (ret == -ESTALE || ret == -ENOENT) {
@@ -4843,6 +4883,7 @@ int zram_batchin_device(struct device *dev, unsigned long max_pages,
 		loads[batch_count].handle = items[batch_count].snapshot.element;
 		loads[batch_count].dst = (char *)payloads +
 			batch_count * PAGE_SIZE;
+		loads[batch_count].dst_capacity = PAGE_SIZE;
 		loads[batch_count].expected_size =
 			items[batch_count].snapshot.size;
 		batch_count++;
@@ -5505,7 +5546,8 @@ static void zram_slot_free_notify(struct block_device *bdev,
 	zram_slot_unlock(zram, index);
 }
 
-static void zram_destroy_comps(struct zram *zram)
+/* Destroy per-CPU compression instances only; algorithm names are config. */
+static void zram_destroy_comp_instances(struct zram *zram)
 {
 	u32 prio;
 
@@ -5518,6 +5560,12 @@ static void zram_destroy_comps(struct zram *zram)
 		zcomp_destroy(comp);
 		zram->num_active_comps--;
 	}
+}
+
+/* Release configured algorithm names when the zram device is destroyed. */
+static void zram_free_comp_algs(struct zram *zram)
+{
+	u32 prio;
 
 	for (prio = ZRAM_PRIMARY_COMP; prio < ZRAM_MAX_COMPS; prio++) {
 		/* Do not free statically defined compression algorithms */
@@ -5544,7 +5592,7 @@ static void zram_reset_device(struct zram *zram)
 	/* I/O operation under all of CPU are done so let's free */
 	zram_meta_free(zram, disksize);
 	zram->disksize = 0;
-	zram_destroy_comps(zram);
+	zram_destroy_comp_instances(zram);
 	memset(&zram->stats, 0, sizeof(zram->stats));
 	zram->prefetch_last_fault_index = 0;
 	zram->prefetch_prev_fault_index = 0;
@@ -5664,7 +5712,7 @@ static ssize_t disksize_store(struct device *dev,
 	return len;
 
 out_free_comps:
-	zram_destroy_comps(zram);
+	zram_destroy_comp_instances(zram);
 #ifdef CONFIG_CRYSTAL_HYBRIDSWAP_ZRAM_WRITEBACK
 out_free_meta:
 #endif
@@ -6122,6 +6170,7 @@ static int zram_remove(struct zram *zram)
 	zram_reset_device(zram);
 
 	put_disk(zram->disk);
+	zram_free_comp_algs(zram);
 	kfree(zram);
 	return 0;
 }

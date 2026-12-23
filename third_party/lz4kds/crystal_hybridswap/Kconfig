@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0
 
 config CRYSTAL_HYBRIDSWAP
-	tristate "Crystal Hybridswap zram replacement framework"
+	bool "Crystal Hybridswap zram replacement framework"
 	depends on BLOCK && SYSFS && MMU
 	depends on ZRAM=n
 	depends on MEMCG
@@ -12,7 +12,9 @@ config CRYSTAL_HYBRIDSWAP
 	select CRYSTAL_HYBRIDSWAP_ZRAM_WRITEBACK
 	help
 	  Build the Crystal Hybridswap rewrite compatibility framework with
-	  its own zram ABI-compatible block driver/data plane.  This option
+	  its own zram ABI-compatible block driver/data plane.  This port is
+	  built-in only (=y): module unload cannot safely recover busy devices.
+	  This option
 	  conflicts with CONFIG_ZRAM because it registers the zram block
 	  device, zram-control class, and zram sysfs ABI itself.  It still
 	  intentionally avoids the old extent/rmap/synchronous fault-out data
@@ -126,8 +128,9 @@ config CRYSTAL_HYBRIDSWAP_SDDC_LZ4KD
 	default y
 	help
 	  Build a private copy of Huawei's LZ4KD ordinary and delta codec and
-	  expose it to the Crystal zcomp frontend as "lz4kd".  It does not alter
-	  the kernel Crypto API or register a global compression algorithm.
+	  expose ordinary "lz4kd" plus delta-capable "lz4kds" to the Crystal
+	  zcomp frontend.  It does not alter the kernel Crypto API or register a
+	  global compression algorithm.  Only "lz4kds" enables SDDC delta ops.
 
 	  The codec format and its 8 KiB delta window require 4 KiB pages.
 
@@ -158,7 +161,7 @@ config CRYSTAL_HYBRIDSWAP_SDDC_KUNIT_TEST
 config CRYSTAL_HYBRIDSWAP_ZRAM_DEF_COMP
 	string "Default Crystal Hybridswap zram compressor"
 	depends on CRYSTAL_HYBRIDSWAP
-	default "lz4kd" if CRYSTAL_HYBRIDSWAP_SDDC_LZ4KD
+	default "lz4kds" if CRYSTAL_HYBRIDSWAP_SDDC_LZ4KD
 	default "lz4kd" if CRYPTO_LZ4KD
 	default "lz4" if CRYPTO_LZ4
 	default "lzo" if CRYPTO_LZO
@@ -171,9 +174,9 @@ config CRYSTAL_HYBRIDSWAP_ZRAM_DEF_COMP
 	  Select the primary compressor used by the private Crystal Hybridswap
 	  zram device before userspace changes /sys/block/zramX/comp_algorithm.
 	  The value must name an algorithm supported by the current zcomp
-	  configuration, such as lzo, lzo-rle, lz4, lz4kd, or zstd.  The private
-	  LZ4KD backend is selected directly and all other algorithms continue to
-	  use the kernel Crypto API.
+	  configuration, such as lzo, lzo-rle, lz4, lz4kd, lz4kds, or zstd.
+	  Only lz4kds enables SDDC delta; the private LZ4KD backend is selected
+	  directly and all other algorithms continue to use the kernel Crypto API.
 
 config CRYSTAL_HYBRIDSWAP_ZRAM_LOCK_DEF_COMP
 	bool "Lock the primary zram compressor to the build-time default"

@@ -108,17 +108,21 @@ struct zms_store_item {
 	int ret;
 };
 
-struct zms_load_item {
-	unsigned long handle;
-	void *dst;
-	size_t expected_size;
-	size_t loaded_size;
-	int ret;
-};
-
 struct zms_object_cookie {
 	unsigned long handle;
 	u32 generation;
+};
+
+struct zms_load_item {
+	unsigned long handle;
+	void *dst;
+	/* Bytes actually reserved at @dst; validated before any copy. */
+	size_t dst_capacity;
+	size_t expected_size;
+	size_t loaded_size;
+	/* Optional: when cookie.handle is non-zero the generation must match. */
+	struct zms_object_cookie cookie;
+	int ret;
 };
 
 struct zms_prefetch_info {
@@ -146,8 +150,9 @@ int zms_store(struct zms *zms, unsigned long handle, const void *src,
 	      size_t size, gfp_t gfp, struct zms_io *io);
 int zms_store_batch(struct zms *zms, struct zms_store_item *items,
 		    unsigned int nr, gfp_t gfp, struct zms_io *io);
-int zms_load(struct zms *zms, unsigned long handle, void *dst, size_t *size,
-	     gfp_t gfp, struct zms_io *io);
+int zms_load(struct zms *zms, unsigned long handle,
+	     const struct zms_object_cookie *cookie, void *dst, size_t max_size,
+	     size_t *size, gfp_t gfp, struct zms_io *io);
 int zms_load_cached_ref(struct zms *zms, unsigned long handle,
 			struct zms_load_ref *ref, struct zms_io *io);
 int zms_load_prefetch_ref(struct zms *zms,
@@ -158,6 +163,11 @@ bool zms_cookie_matches(struct zms *zms,
 int zms_load_ref(struct zms *zms, unsigned long handle, struct zms_load_ref *ref,
 			 gfp_t gfp, struct zms_io *io);
 void zms_put_ref(struct zms *zms, struct zms_load_ref *ref);
+/*
+ * Each item must provide dst_capacity >= expected_size.  The destination is
+ * never written unless the loaded object size matches expected_size and any
+ * supplied cookie generation still matches the handle.
+ */
 int zms_load_batch(struct zms *zms, struct zms_load_item *items,
 		   unsigned int nr, gfp_t gfp, struct zms_io *io);
 int zms_peek_ref_neighbors(struct zms *zms,

@@ -1,10 +1,10 @@
 ### AnyKernel3 Ramdisk Mod Script
-## osm0sis @ xda-developers
+### GKI 2.0 Generic Kernel packaging configuration
 
 ### AnyKernel setup
 # global properties
 properties() { '
-kernel.string=Wild Kernels by TheWildJames aka Morgan Weedman
+kernel.string=GKI 2.0 Generic Kernel - android15-6.6 - LZ4KDS + SDDC
 do.devicecheck=0
 do.modules=0
 do.systemless=0
@@ -16,7 +16,7 @@ device.name2=
 device.name3=
 device.name4=
 device.name5=
-supported.versions=
+supported.versions=15
 supported.patchlevels=
 supported.vendorpatchlevels=
 keycheck.timeout=10
@@ -34,19 +34,24 @@ no_magisk_check=1
 # import functions/variables and setup patching - see for reference (DO NOT REMOVE)
 . tools/ak3-core.sh
 
-# GKI check
-kernel_version=$(cat /proc/version | awk -F '-' '{print $1}' | awk '{print $3}')
-case $kernel_version in
-    5.10*) ksu_supported=true ;;
-    5.15*) ksu_supported=true ;;
-    6.1*) ksu_supported=true ;;
-    6.6*) ksu_supported=true ;;
-    6.12*) ksu_supported=true ;;
-    *) ksu_supported=false ;;
+# The packaged image is built only for GKI 2.0 android15-6.6 with 4 KiB
+# pages.  The backend also enforces supported.versions=15 against the
+# installed /system/build.prop.  Refuse every other running kernel: the old
+# wildcard template accepted 5.10/5.15/6.1/6.12 and even other 6.6 KMIs.
+kernel_release="$(uname -r 2>/dev/null)"
+android_release="$(getprop ro.build.version.release 2>/dev/null)"
+case "$kernel_release" in
+    6.6.*-android15-*4k*) target_kernel=true ;;
+    *) target_kernel=false ;;
 esac
 
-ui_print " " "  -> Wild Kernels Supported: $ksu_supported"
-$ksu_supported || abort "  -> Non-GKI device, abort."
+ui_print " " "Target kernel: GKI 2.0 android15-6.6 (4 KiB pages)"
+ui_print " " "Running kernel: ${kernel_release:-unknown}"
+ui_print " " "Android release: ${android_release:-unknown}"
+if [ "$target_kernel" != true ]; then
+    abort " " "Unsupported kernel. This image requires an android15-6.6 4K kernel. Aborting..."
+fi
+ui_print " " "Target kernel check passed."
 
 # boot install
 split_boot
@@ -59,25 +64,7 @@ else
 fi
 
 ui_print " "
-ui_print "WildKernels Telegram Channel:"
-ui_print "https://t.me/WildKernelsTG"
-ui_print " "
-ui_print "WildKernels Website:"
-ui_print "https://wildkernels.dev"
-ui_print " "
-ui_print "GKI_KernelSU_SUSFS GitHub Repository:"
-ui_print "https://github.com/WildKernels/GKI_KernelSU_SUSFS"
-ui_print "GKI kernels with KernelSU and SUSFS."
-ui_print " "
-ui_print "OnePlus_KernelSU_SUSFS GitHub Repository:"
-ui_print "https://github.com/WildKernels/OnePlus_KernelSU_SUSFS"
-ui_print "OnePlus kernels with KernelSU and SUSFS."
-ui_print " "
-ui_print "Samsung_KernelSU_SUSFS GitHub Repository:"
-ui_print "https://github.com/WildKernels/Samsung_KernelSU_SUSFS"
-ui_print "Samsung kernels with KernelSU and SUSFS."
-ui_print " "
-ui_print "If you have any questions or need support, feel free to join our Telegram channel!" 
-ui_print " "
-ui_print "Thank you for using Wild Kernels! - TheWildJames"
+ui_print "GKI 2.0 Generic Kernel flash complete."
+ui_print "Features: BakaSU (Built-In), fusebpf, SUSFS, ADIOS, Unicode bypass, LZ4KDS + SDDC zram."
+ui_print "This private zram driver is experimental on generic GKI; retain a boot image backup."
 ui_print " "

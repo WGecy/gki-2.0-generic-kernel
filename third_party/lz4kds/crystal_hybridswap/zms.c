@@ -13,6 +13,7 @@
 #include <linux/bitmap.h>
 #include <linux/blkdev.h>
 #include <linux/bitops.h>
+#include <linux/delay.h>
 #include <linux/kernel.h>
 #include <linux/ktime.h>
 #include <linux/list.h>
@@ -2490,20 +2491,33 @@ fail_all:
 	return ret;
 }
 
-int zms_load(struct zms *zms, unsigned long handle, void *dst, size_t *size,
-	     gfp_t gfp, struct zms_io *io)
+static int zms_load_ref_checked(struct zms *zms, unsigned long handle,
+				const struct zms_object_cookie *cookie,
+				size_t max_size, struct zms_load_ref *ref,
+				gfp_t gfp, struct zms_io *io);
+
+int zms_load(struct zms *zms, unsigned long handle,
+	     const struct zms_object_cookie *cookie, void *dst, size_t max_size,
+	     size_t *size, gfp_t gfp, struct zms_io *io)
 {
 	struct zms_load_ref ref;
 	int ret;
 
-	if (!dst || !size) {
+	if (size)
+		*size = 0;
+	if (!dst || !size || !max_size) {
 		zms_io_clear(io);
 		return -EINVAL;
 	}
 
-	ret = zms_load_ref(zms, handle, &ref, gfp, io);
+	/* Size/cookie validation happens before a single byte reaches @dst. */
+	ret = zms_load_ref_checked(zms, handle, cookie, max_size, &ref, gfp, io);
 	if (ret)
 		return ret;
+	if (WARN_ON_ONCE(!ref.data || ref.size > max_size)) {
+		zms_put_ref(zms, &ref);
+		return -EIO;
+	}
 
 	memcpy(dst, ref.data, ref.size);
 	*size = ref.size;
@@ -2619,33 +2633,62 @@ bool zms_cookie_matches(struct zms *zms,
 	return match;
 }
 
-int zms_load_ref(struct zms *zms, unsigned long handle, struct zms_load_ref *ref,
-			 gfp_t gfp, struct zms_io *io)
+#define ZMS_LOAD_PIN_RETRY_MAX	2000U
+
+/*
+ * Pin one ZMS object and optionally validate its cookie generation.  @max_size
+ * bounds the payload before any caller-visible copy.  A temporarily frozen
+ * block is retried with a short sleep instead of an unbounded runnable spin.
+ */
+static int zms_load_ref_checked(struct zms *zms, unsigned long handle,
+				const struct zms_object_cookie *cookie,
+				size_t max_size, struct zms_load_ref *ref,
+				gfp_t gfp, struct zms_io *io)
 {
 	struct zms_load_snapshot snapshot;
 	struct zms_class *class;
 	struct zms_block *block;
 	void *data;
 	bool owner = false;
+	unsigned int retries = 0;
 	int ret;
 
 	zms_io_clear(io);
-	if (!zms || !ref)
+	if (!zms || !ref || !handle)
+		return -EINVAL;
+	if (cookie && cookie->handle != handle)
 		return -EINVAL;
 	memset(ref, 0, sizeof(*ref));
 
-	ret = zms_try_load_cached_ref(zms, handle, NULL, ref, false);
-	if (!ret || ret != -EAGAIN)
+	ret = zms_try_load_cached_ref(zms, handle, cookie, ref, false);
+	if (!ret) {
+		if (ref->size > max_size) {
+			zms_put_ref(zms, ref);
+			return -EIO;
+		}
+		return 0;
+	}
+	if (ret != -EAGAIN)
 		return ret;
 
 retry:
 	ret = zms_get_handle_ref(zms, handle, &snapshot);
 	if (ret == -EAGAIN) {
-		cond_resched();
+		if (++retries > ZMS_LOAD_PIN_RETRY_MAX)
+			return -EAGAIN;
+		usleep_range(50, 100);
 		goto retry;
 	}
 	if (ret)
 		return ret;
+	if (cookie && snapshot.generation != cookie->generation) {
+		zms_block_ref_put(zms, snapshot.block);
+		return -ESTALE;
+	}
+	if (snapshot.size > max_size) {
+		zms_block_ref_put(zms, snapshot.block);
+		return -EIO;
+	}
 
 	block = snapshot.block;
 	class = zms_class_for_size(zms, block->class_size);
@@ -2742,10 +2785,19 @@ out_unpin:
 		zms_block_ref_put(zms, block);
 	mutex_unlock(&class->lock);
 
-	if (ret == -EBUSY)
+	if (ret == -EBUSY) {
+		if (++retries > ZMS_LOAD_PIN_RETRY_MAX)
+			return -EBUSY;
 		goto retry;
+	}
 
 	return ret;
+}
+
+int zms_load_ref(struct zms *zms, unsigned long handle, struct zms_load_ref *ref,
+			 gfp_t gfp, struct zms_io *io)
+{
+	return zms_load_ref_checked(zms, handle, NULL, SIZE_MAX, ref, gfp, io);
 }
 
 void zms_put_ref(struct zms *zms, struct zms_load_ref *ref)
@@ -2776,11 +2828,20 @@ int zms_load_batch(struct zms *zms, struct zms_load_item *items,
 		items[i].loaded_size = 0;
 		items[i].ret = 0;
 		if (!items[i].handle || !items[i].dst ||
-		    !items[i].expected_size || items[i].expected_size > PAGE_SIZE) {
+		    !items[i].expected_size || items[i].expected_size > PAGE_SIZE ||
+		    items[i].dst_capacity < items[i].expected_size ||
+		    (items[i].cookie.handle &&
+		     items[i].cookie.handle != items[i].handle)) {
 			items[i].ret = -EINVAL;
 			continue;
 		}
-		items[i].ret = zms_load(zms, items[i].handle, items[i].dst,
+		/*
+		 * expected_size is also the hard copy bound: a stale or reused
+		 * handle carrying a larger object is rejected before memcpy().
+		 */
+		items[i].ret = zms_load(zms, items[i].handle,
+					items[i].cookie.handle ? &items[i].cookie : NULL,
+					items[i].dst, items[i].expected_size,
 					&size, gfp, &item_io);
 		zms_io_accumulate(io, &item_io);
 		if (items[i].ret)

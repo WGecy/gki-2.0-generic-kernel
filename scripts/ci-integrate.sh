@@ -15,7 +15,9 @@
 #       并给 kernel/module/main.c 打内建模块静默替代补丁 (厂商 zram.ko/zsmalloc.ko 加载返回成功但不加载)
 #    7. 写入 KSU / SUSFS / ADIOS / Unicode / LZ4KDS 的 defconfig 配置项 (fusebpf 无配置项, 无条件生效);
 #       LZ4KDS 启用时关闭通用 zram, 内建 crystal_hybridswap + zsmalloc, 只编译 Image 默认算法 lz4kds 也能生效
-#  脚本幂等: 重复执行只更新 KernelSU/SUSFS 源码, 已应用的补丁自动跳过。
+#  同一开关组合可重跑: 会更新 KernelSU/SUSFS 源码并跳过已应用补丁。
+#  改变 --no-* 开/关组合需要重新准备干净内核树: 脚本会记录首次集成配置并
+#  拒绝在同一工作树上切换, 因为已内建驱动/补丁/defconfig 不能可靠自动回滚。
 #
 #  关于 BakaSU 内建集成 (官方文档 https://bakasu.org/guide/build):
 #  把 BakaSU 的 kernel/ 放进内核树 + defconfig 里 CONFIG_KSU=y 即可。钩子方式由
@@ -125,6 +127,23 @@ done
 COMMON="$GKI_ROOT/common"
 [ -d "$COMMON" ] || die "内核树不存在: $COMMON (先克隆基线并 git am patches/*.patch)"
 
+# 选项只在全新树上可靠生效。同一开关组合允许重跑（补丁阶段支持跳过已应用
+# hunk），但把 --no-lz4kds 等切回默认并不会自动撤销已拷贝的驱动/补丁/配置，
+# 所以必须显式拒绝配置漂移，而不是留下混合内核树。
+INTEGRATION_STATE="v2 fusebpf=$ENABLE_FUSEBPF susfs=$ENABLE_SUSFS adios=$ENABLE_ADIOS unicode=$ENABLE_UNICODE lz4kds=$ENABLE_LZ4KDS"
+STATE_FILE="$GKI_ROOT/.ci-integrate.state"
+if [ -f "$STATE_FILE" ]; then
+  PREV_STATE="$(cat "$STATE_FILE")"
+  [ "$PREV_STATE" = "$INTEGRATION_STATE" ] \
+    || die "该内核树已按其他开关集成 ($PREV_STATE); 切换 --no-* 选项需要全新内核树"
+  log "继续集成: 开关组合与首次一致 ($INTEGRATION_STATE)"
+else
+  if [ -d "$COMMON/.git" ] && [ -n "$(git -C "$COMMON" status --porcelain --untracked-files=all 2>/dev/null)" ]; then
+    die "内核树已有未提交/未跟踪改动且没有集成状态记录; 请先 git reset --hard && git clean -fd (保留已提交的 patches) 后重试"
+  fi
+  printf '%s\n' "$INTEGRATION_STATE" > "$STATE_FILE"
+fi
+
 log "GKI_ROOT   : $GKI_ROOT"
 log "工作区     : $WORKSPACE"
 log "KernelSU   : $KSU_REPO @ $KSU_BRANCH"
@@ -206,16 +225,6 @@ verify_marker() {  # verify_marker FILE MARKER DESC
   ok "校验通过: $3"
 }
 
-drop_new_rej() {  # drop_new_rej SNAPSHOT_FILE —— 只删本次 patch 新产生的 .rej (Reversed 跳过属正常)
-  local snap="$1" cur
-  cur="$(mktemp)"
-  find "$COMMON" -name '*.rej' 2>/dev/null | sort > "$cur"
-  comm -13 "$snap" "$cur" 2>/dev/null | while IFS= read -r r; do
-    [ -n "$r" ] && rm -f -- "$r"
-  done
-  rm -f "$cur" "$snap"
-}
-
 apply_patch_file() {  # apply_patch_file FILE DESC  (返回非 0 表示有 hunk 未应用)
   local pfile="$1" desc="$2" out snap ignored
   [ -f "$pfile" ] || die "补丁不存在: $pfile"
@@ -243,10 +252,19 @@ apply_patch_file() {  # apply_patch_file FILE DESC  (返回非 0 表示有 hunk 
   fi
 
   if printf '%s' "$out" | grep -q 'Reversed' && ! printf '%s' "$out" | grep -q 'FAILED'; then
-    # -N 语义: 已是目标状态的 hunk 被跳过(Reversed), 缺失的 hunk 已按上面日志补齐 → 视为成功
+    # -N 语义: 已是目标状态的 hunk 被跳过(Reversed)。只有 patch 未留下任何
+    # 新 .rej 时才能认定全部 hunk 处于目标状态；不能为了“幂等”而删掉 rejects。
     ignored="$(printf '%s\n' "$out" | grep -c 'hunk ignored' || true)"
-    drop_new_rej "$snap"
-    ok "$desc: 补丁已处于目标状态 (Reversed 跳过 ${ignored} 条 hunk 提示, 未产生真实冲突)"
+    local cur new_rej
+    cur="$(mktemp)"
+    find "$COMMON" -name '*.rej' 2>/dev/null | sort > "$cur"
+    new_rej="$(comm -13 "$snap" "$cur" 2>/dev/null || true)"
+    rm -f "$cur" "$snap"
+    if [ -n "$new_rej" ]; then
+      warn "$desc: 存在 Reversed 提示但产生了新的 .rej, 按失败处理并保留 rejects"
+      return 1
+    fi
+    ok "$desc: 补丁已处于目标状态 (Reversed 跳过 ${ignored} 条 hunk 提示, 未产生 rejects)"
     return 0
   fi
 
@@ -360,7 +378,7 @@ stage_fusebpf() {
   local name
   for name in "$FUSEBPF_PATCH" "$FUSEBPF_EEXIST_PATCH"; do
     [ -f "$src/$name" ] || die "fusebpf 补丁缺失: $src/$name"
-    apply_patch_file "$src/$name" "fusebpf: $name" || true
+    apply_patch_file "$src/$name" "fusebpf: $name" || die "fusebpf 补丁未完整应用: $name"
   done
 
   # 校验 v3 落点: backing.c 三个 stage + dir.c 挂载点 + fuse_i.h 的 io 结构
@@ -418,7 +436,7 @@ stage_susfs() {
     ok "fs/proc/base.c: 已补 #include <linux/dma-buf.h> (SUSFS 锚点)"
   fi
 
-  apply_patch_file "$COMMON/$patch_name" "SUSFS 主补丁" || true
+  apply_patch_file "$COMMON/$patch_name" "SUSFS 主补丁" || die "SUSFS 主补丁未完整应用: $patch_name"
 
   # 6.6 上下文修复 (hunk 失配时补齐 susfs_def.h): 与老项目 build.yml 等价
   if grep -qE 'SUSFS_IS_INODE_SUS_MAP|susfs_is_current_proc_umounted|SUSFS_IS_INODE_OPEN_REDIRECT' "$base_c" \
@@ -556,7 +574,7 @@ stage_adios() {
   local patch="$src/14-adios.patch"
   [ -f "$patch" ] || die "ADIOS 补丁缺失: $patch"
 
-  apply_patch_file "$patch" "ADIOS 补丁 (block/adios.c + Kconfig + Makefile)" || true
+  apply_patch_file "$patch" "ADIOS 补丁 (block/adios.c + Kconfig + Makefile)" || die "ADIOS 补丁未完整应用"
 
   verify_marker block/adios.c 'adios' 'ADIOS 调度器源码'
   verify_marker block/Kconfig.iosched 'config MQ_IOSCHED_ADIOS' 'ADIOS Kconfig'
@@ -588,7 +606,7 @@ stage_unicode_bypass() {
 
   # 该补丁只改 UTF-8 归一化数据 (mkutf8data.c / utf8data.c_shipped): 去掉零宽字符 ignore 类,
   # 使文件名归一化不再忽略零宽字符 -> 无法用零宽字符绕过 (SUSFS 隐藏/检测更可靠)
-  apply_patch_file "$patch" "Unicode 零宽字符绕过补丁" || true
+  apply_patch_file "$patch" "Unicode 零宽字符绕过补丁" || die "Unicode 零宽字符绕过补丁未完整应用"
 
   # 校验: mkutf8data.c 的 ignore_init 被移除, shipped 数据表按补丁缩小 (64256 -> 64080)
   if grep -qF 'ignore_init' "$COMMON/fs/unicode/mkutf8data.c"; then
@@ -615,7 +633,8 @@ stage_lz4kds() {
   # third_party/lz4kds/README.md)。它是自带完整 zram 数据面的私有驱动, 不是邮件补丁也不是
   # crypto/lz4kd 算法模块, 因此这里整目录落位 + Kconfig/Makefile 挂接:
   #   - drivers/block/crystal_hybridswap/: zcomp/zram_drv/zsmalloc 调用/ZMS/SDDC/LZ4KD 编解码
-  #     (与通用 CONFIG_ZRAM 注册同一套 zram0/control/sysfs ABI, 二者互斥, 必须关闭 CONFIG_ZRAM)
+  #     (与通用 CONFIG_ZRAM 提供同一套 zram0/control 及基础 sysfs, 但 multi-comp 默认关闭,
+  #      不含 recomp_algorithm/recompress 节点; 二者互斥, 必须关闭 CONFIG_ZRAM)
   #   - include/linux/crystal_hybridswap.h: 供内核其他部分调用压力通知接口
   #   - drivers/block/Kconfig + Makefile: 引入 CONFIG_CRYSTAL_HYBRIDSWAP
   # 驱动不注册全局 Crypto API 的 lz4kd/lz4kds, 而是通过 zcomp backend_ops 私有注册:
@@ -633,7 +652,7 @@ stage_lz4kds() {
   # 厂商 first-stage init 仍会请求 /lib/modules 下的 zsmalloc.ko/zram.ko/lzo*.ko;
   # 命中内建名单时 load_module() 记录日志后以 err==0 返回成功但不加载外部模块,
   # 避免 init 因 -EEXIST/-EPERM 中止导致第一屏卡开机。显式 module_blacklist= 语义不变。
-  apply_patch_file "$modpatch" "LZ4KDS 内建模块静默替代补丁 (kernel/module/main.c)" || true
+  apply_patch_file "$modpatch" "LZ4KDS 内建模块静默替代补丁 (kernel/module/main.c)" || die "LZ4KDS 内建模块静默替代补丁未完整应用"
 
   # 驱动落点与 SDDC/LZ4KD 能力标记 (缺任一即失败, 不静默降级为普通算法)
   verify_marker drivers/block/crystal_hybridswap/Kconfig 'config CRYSTAL_HYBRIDSWAP_SDDC_LZ4KD' 'LZ4KDS LZ4KD delta codec Kconfig'
@@ -647,7 +666,12 @@ stage_lz4kds() {
   verify_marker drivers/block/crystal_hybridswap/sddc/lz4kd/lz4kd_encode_delta.c 'crystal_lz4kd_encode_delta' 'LZ4KD delta 编码器'
   verify_marker drivers/block/crystal_hybridswap/sddc/lz4kd/lz4kd_decode.c 'crystal_lz4kd_decode_delta' 'LZ4KD delta 解码器'
   verify_marker drivers/block/crystal_hybridswap/zram_drv.c 'CONFIG_CRYSTAL_HYBRIDSWAP_ZRAM_DEF_COMP' 'zram 默认算法来源'
-  verify_marker drivers/block/crystal_hybridswap/zram_drv.c 'static inline bool check_charging_state(void)' '6.6 充电状态兼容桩'
+  verify_marker drivers/block/crystal_hybridswap/zram_drv.c 'static inline bool check_charging_state(void)' '6.6 充电状态门控'
+  verify_marker drivers/block/crystal_hybridswap/zram_drv.c 'power_supply_is_system_supplied' '6.6 电源状态查询门控'
+  verify_marker drivers/block/crystal_hybridswap/zram_drv.c 'zram_destroy_comp_instances' '压缩实例与配置分离清理'
+  verify_marker drivers/block/crystal_hybridswap/memcg.c 'per-memcg hybridswap ABI disabled' 'GKI memcg 生命周期防护'
+  verify_marker drivers/block/crystal_hybridswap/zms.c 'zms_load_ref_checked' 'ZMS 有界且校验代际的加载路径'
+  verify_marker drivers/block/crystal_hybridswap/sddc/crystal_sddc.c 'Keep @ref alive until the post-commit index update finishes' 'SDDC 提交后引用存活保护'
   verify_marker kernel/module/main.c 'static bool builtin_module_shadowed(const char *module_name)' '内建模块静默替代函数'
   verify_marker kernel/module/main.c 'if (builtin_module_shadowed(info->name))' 'load_module 内建模块分支'
   verify_marker kernel/module/main.c 'module %s: using built-in implementation, skipping external module' '内建模块替代日志'
@@ -777,7 +801,7 @@ stage_defconfig() {
     echo "ADIOS_LOCK=$([ "$ENABLE_ADIOS" = 1 ] && echo "$ADIOS_LOCK" || echo n/a)"
     echo "ADIOS_DEFAULT=$([ "$ENABLE_ADIOS" = 1 ] && echo enabled || echo disabled)"
     echo "LZ4KDS=$([ "$ENABLE_LZ4KDS" = 1 ] && echo enabled || echo disabled)"
-    echo "LZ4KDS_DRIVER=crystal_hybridswap"
+    echo "LZ4KDS_DRIVER=$([ "$ENABLE_LZ4KDS" = 1 ] && echo crystal_hybridswap || echo generic-zram)"
     echo "LZ4KDS_ZRAM_DEFAULT=$([ "$ENABLE_LZ4KDS" = 1 ] && echo lz4kds || echo baseline)"
     echo "LZ4KDS_ZRAM_BUILTIN=$([ "$ENABLE_LZ4KDS" = 1 ] && echo y || echo baseline-module)"
     echo "LZ4KDS_SDDC=$([ "$ENABLE_LZ4KDS" = 1 ] && echo y || echo disabled)"

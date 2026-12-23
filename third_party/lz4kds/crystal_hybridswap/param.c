@@ -107,6 +107,8 @@ int chs_param_store(struct device *dev, enum chs_param_id id,
 		ret = kstrtoul(buf, 0, &val);
 		if (ret)
 			return ret;
+		if (val > INT_MAX)
+			return -ERANGE;
 
 		crystal_hybridswap_set_dev_life(val);
 		return 0;
@@ -128,6 +130,8 @@ int chs_param_store(struct device *dev, enum chs_param_id id,
 		ret = kstrtoul(buf, 0, &val);
 		if (ret)
 			return ret;
+		if (val > ULONG_MAX >> 8)
+			return -ERANGE;
 
 		mutex_lock(&chs.zram_lock);
 		entry = crystal_hybridswap_find_zram_locked(dev);

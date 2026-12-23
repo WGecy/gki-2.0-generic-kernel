@@ -90,22 +90,57 @@ jobs:
     name: 编译内核 (${{ inputs.kernel_version }}${{ inputs.sub_level }})
     runs-on: ubuntu-latest
     timeout-minutes: 300
+    env:
+      INPUT_ANDROID_VERSION: ${{ inputs.android_version }}
+      INPUT_KERNEL_VERSION: ${{ inputs.kernel_version }}
+      INPUT_SUBLEVEL: ${{ inputs.sub_level }}
+      INPUT_SNAPSHOT: ${{ inputs.snapshot }}
+      INPUT_BASELINE_COMMIT: ${{ inputs.baseline_commit }}
+      INPUT_KSU_REPO: ${{ inputs.ksu_repo }}
+      INPUT_KSU_BRANCH: ${{ inputs.ksu_branch }}
+      INPUT_SUSFS_REPO: ${{ inputs.susfs_repo }}
+      INPUT_SUSFS_BRANCH: ${{ inputs.susfs_branch }}
+      INPUT_ADIOS_LOCK: ${{ inputs.adios_lock }}
+      INPUT_CUSTOM_SUFFIX: ${{ inputs.custom_suffix }}
+      INPUT_BUILD_TIME: ${{ inputs.build_time }}
     steps:
-      - name: 构建信息摘要
+      - name: 校验输入并打印构建信息摘要
         shell: bash
         run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          # Never paste workflow_dispatch/call inputs into run: scripts.  Validate
+          # them here and consume only quoted environment variables below.
+          [[ "$INPUT_ANDROID_VERSION" =~ ^android[0-9]+$ ]] || fail 'android_version 非法'
+          [[ "$INPUT_KERNEL_VERSION" =~ ^[0-9]+\.[0-9]+$ ]] || fail 'kernel_version 非法'
+          [[ "$INPUT_SUBLEVEL" =~ ^[0-9]+$ ]] || fail 'sub_level 非法'
+          [[ "$INPUT_SNAPSHOT" =~ ^[0-9]{4}-[0-9]{2}$ ]] || fail 'snapshot 非法'
+          [[ "$INPUT_BASELINE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || fail 'baseline_commit 必须是 40 位小写 SHA'
+          [[ "$INPUT_KSU_REPO" =~ ^https://[A-Za-z0-9._/-]+$ ]] || fail 'ksu_repo 非法'
+          [[ "$INPUT_SUSFS_REPO" =~ ^https://[A-Za-z0-9._/-]+$ ]] || fail 'susfs_repo 非法'
+          for branch in "$INPUT_KSU_BRANCH" "$INPUT_SUSFS_BRANCH"; do
+            [[ "$branch" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || fail "非法分支名: $branch"
+            git check-ref-format "refs/heads/$branch" >/dev/null 2>&1 || fail "非法 git 引用: $branch"
+          done
+          case "$INPUT_ADIOS_LOCK" in off|cpq|all) ;; *) fail 'adios_lock 必须是 off|cpq|all' ;; esac
+          if [ -n "$INPUT_CUSTOM_SUFFIX" ]; then
+            [[ "$INPUT_CUSTOM_SUFFIX" =~ ^[A-Za-z0-9._+-]+$ ]] || fail 'custom_suffix 仅允许字母、数字和 ._+-'
+          fi
+          if [ "$INPUT_BUILD_TIME" != 'N' ]; then
+            [[ "$INPUT_BUILD_TIME" =~ ^[A-Za-z0-9:,._+ -]{1,64}$ ]] || fail 'build_time 含非法字符或过长'
+          fi
           echo "====================================================="
-          echo " Android 版本 : ${{ inputs.android_version }}"
-          echo " 内核版本     : ${{ inputs.kernel_version }}"
-          echo " 子版本号     : ${{ inputs.sub_level }}"
-          echo " 基线快照     : ${{ inputs.snapshot }}"
-          echo " 基线 commit  : ${{ inputs.baseline_commit }}"
+          printf ' Android 版本 : %s\n' "$INPUT_ANDROID_VERSION"
+          printf ' 内核版本     : %s\n' "$INPUT_KERNEL_VERSION"
+          printf ' 子版本号     : %s\n' "$INPUT_SUBLEVEL"
+          printf ' 基线快照     : %s\n' "$INPUT_SNAPSHOT"
+          printf ' 基线 commit  : %s\n' "$INPUT_BASELINE_COMMIT"
           echo " 工具链       : clang-19 / lld-19 / llvm-19 (apt)"
-          echo " KernelSU     : ${{ inputs.ksu_repo }} @ ${{ inputs.ksu_branch }}"
-          echo " SUSFS        : ${{ inputs.susfs_repo }} @ ${{ inputs.susfs_branch }}"
-          echo " ADIOS 拦截   : ${{ inputs.adios_lock }}"
+          printf ' KernelSU     : %s @ %s\n' "$INPUT_KSU_REPO" "$INPUT_KSU_BRANCH"
+          printf ' SUSFS        : %s @ %s\n' "$INPUT_SUSFS_REPO" "$INPUT_SUSFS_BRANCH"
+          printf ' ADIOS 拦截   : %s\n' "$INPUT_ADIOS_LOCK"
           echo " LZ4KDS+SDDC  : third_party/lz4kds (内建 crystal_hybridswap 私有 zram, 默认 lz4kds, LZ4KD delta + SDDC)"
-          echo " 额外后缀     : '${{ inputs.custom_suffix }}'"
+          printf " 额外后缀     : '%s'\n" "$INPUT_CUSTOM_SUFFIX"
           echo "====================================================="
 
       - name: 释放磁盘空间
@@ -119,6 +154,10 @@ jobs:
 
       - name: 检出仓库
         uses: actions/checkout@v7
+
+      - name: LZ4KD 编解码宿主回归测试
+        shell: bash
+        run: bash scripts/test-lz4kd-host.sh
 
       - name: 安装编译依赖
         shell: bash
@@ -214,13 +253,13 @@ jobs:
           bash "$GITHUB_WORKSPACE/scripts/ci-integrate.sh" \
             --gki-root "$GKI_ROOT" \
             --workspace "$GITHUB_WORKSPACE" \
-            --android-version "${{ inputs.android_version }}" \
-            --kernel-version "${{ inputs.kernel_version }}" \
-            --ksu-repo "${{ inputs.ksu_repo }}" \
-            --ksu-branch "${{ inputs.ksu_branch }}" \
-            --susfs-repo "${{ inputs.susfs_repo }}" \
-            --susfs-branch "${{ inputs.susfs_branch }}" \
-            --adios-lock "${{ inputs.adios_lock }}"
+            --android-version "$INPUT_ANDROID_VERSION" \
+            --kernel-version "$INPUT_KERNEL_VERSION" \
+            --ksu-repo "$INPUT_KSU_REPO" \
+            --ksu-branch "$INPUT_KSU_BRANCH" \
+            --susfs-repo "$INPUT_SUSFS_REPO" \
+            --susfs-branch "$INPUT_SUSFS_BRANCH" \
+            --adios-lock "$INPUT_ADIOS_LOCK"
 
       - name: 生成并校验 defconfig
         shell: bash
@@ -229,12 +268,15 @@ jobs:
           set -euo pipefail
           # custom_suffix 只能改 defconfig 里的 CONFIG_LOCALVERSION, 让它落在 -4k 之前。
           # 绝不能通过 make 的 LOCALVERSION 传: setlocalversion 会把两者拼起来, 版本串会重复。
-          CUSTOM_SUFFIX="${{ inputs.custom_suffix }}"
+          CUSTOM_SUFFIX="$INPUT_CUSTOM_SUFFIX"
           if [ -n "$CUSTOM_SUFFIX" ]; then
             DEFCFG=arch/arm64/configs/gki_defconfig
             grep -q '^CONFIG_LOCALVERSION=' "$DEFCFG" \
               || { echo '::error::gki_defconfig 里没有 CONFIG_LOCALVERSION 行 (patch 0002 未生效?)'; exit 1; }
-            sed -i "s|^CONFIG_LOCALVERSION=.*|CONFIG_LOCALVERSION=\"-android15-8${CUSTOM_SUFFIX}-4k\"|" "$DEFCFG"
+            # custom_suffix was validated to [A-Za-z0-9._+-] in the first step.
+            LOCALVERSION_LINE="CONFIG_LOCALVERSION=\"-android15-8${CUSTOM_SUFFIX}-4k\""
+            sed -i -E "s|^CONFIG_LOCALVERSION=.*|${LOCALVERSION_LINE}|" "$DEFCFG"
+            grep -qFx "$LOCALVERSION_LINE" "$DEFCFG" || { echo '::error::custom_suffix 写入 defconfig 失败'; exit 1; }
             grep '^CONFIG_LOCALVERSION=' "$DEFCFG"
           fi
           make O=out ARCH=arm64 LLVM=1 LOCALVERSION= \
@@ -278,9 +320,19 @@ jobs:
             || { echo '::error::crystal_sddc.c 缺少 SDDC DELTA 数据通路'; exit 1; }
           grep -q '^CONFIG_CRYSTAL_HYBRIDSWAP_ZRAM_DEF_COMP="lz4kds"$' "$CONF" \
             || { echo '::error::CONFIG_CRYSTAL_HYBRIDSWAP_ZRAM_DEF_COMP 不是 lz4kds'; exit 1; }
-          # 6.6 迁移落点: generic ACK 6.6 没有 vendor check_charging_state(), 驱动内保留兼容桩
+          # 6.6 适配与本地审计加固必须全部存在于待编译源码中, 防止上游同步静默覆盖。
           grep -qF 'static inline bool check_charging_state(void)' drivers/block/crystal_hybridswap/zram_drv.c \
-            || { echo '::error::zram_drv.c 缺少 6.6 check_charging_state 兼容桩'; exit 1; }
+            || { echo '::error::zram_drv.c 缺少 6.6 check_charging_state 门控'; exit 1; }
+          for marker in power_supply_is_system_supplied zram_destroy_comp_instances zram_free_comp_algs mod_delayed_work; do
+            grep -qF "$marker" drivers/block/crystal_hybridswap/zram_drv.c \
+              || { echo "::error::zram_drv.c 缺少加固标记 $marker"; exit 1; }
+          done
+          grep -qF 'per-memcg hybridswap ABI disabled' drivers/block/crystal_hybridswap/memcg.c \
+            || { echo '::error::memcg.c 缺少 GKI 生命周期防护'; exit 1; }
+          grep -qF 'zms_load_ref_checked' drivers/block/crystal_hybridswap/zms.c \
+            || { echo '::error::zms.c 缺少有界/带代际校验的加载器'; exit 1; }
+          grep -qF 'Keep @ref alive until the post-commit index update finishes' drivers/block/crystal_hybridswap/sddc/crystal_sddc.c \
+            || { echo '::error::crystal_sddc.c 缺少提交后 ref 存活保护'; exit 1; }
           # 内建模块静默替代: 厂商 zram.ko/zsmalloc.ko 的加载请求必须返回成功但不加载;
           # CONFIG_ZRAM 虽已关闭, crystal_hybridswap 内建时仍须把 zram 加入替代名单。
           grep -qF 'static bool builtin_module_shadowed(const char *module_name)' kernel/module/main.c \
@@ -296,7 +348,7 @@ jobs:
               || { echo '::error::modules.bzl 仍列出已内建的 zram.ko / zsmalloc.ko'; exit 1; }
           fi
           grep -q 'GKI-ADIOS-DEFAULT-BEGIN' block/elevator.c || { echo '::error::ADIOS 默认调度器注入丢失'; exit 1; }
-          if [ "${{ inputs.adios_lock }}" = 'off' ]; then
+          if [ "$INPUT_ADIOS_LOCK" = 'off' ]; then
             if grep -qF 'GKI-ADIOS-LOCK-BEGIN' block/elevator.c; then
               echo '::error::adios_lock=off 但存在切换拦截块'; exit 1
             fi
@@ -347,20 +399,20 @@ jobs:
         working-directory: gki-kernel/common
         run: |
           set -euo pipefail
-          if [ "${{ inputs.build_time }}" != 'N' ]; then
-            export KBUILD_BUILD_TIMESTAMP="${{ inputs.build_time }}"
+          if [ "$INPUT_BUILD_TIME" != 'N' ]; then
+            export KBUILD_BUILD_TIMESTAMP="$INPUT_BUILD_TIME"
           fi
           export KBUILD_BUILD_USER=WGecy
           export KBUILD_BUILD_HOST=gki-ci
           [ -f "$CLANG_AUTOFDO_PROFILE" ] || { echo "::error::AFDO profile 缺失: $CLANG_AUTOFDO_PROFILE"; exit 1; }
-          CUSTOM_SUFFIX="${{ inputs.custom_suffix }}"
+          CUSTOM_SUFFIX="$INPUT_CUSTOM_SUFFIX"
           # 版本串完全来自 gki_defconfig 的 CONFIG_LOCALVERSION (patch 0002, 可选 custom_suffix 已在建 defconfig 时改写)。
           # 这里传空的 LOCALVERSION= : 既阻止 setlocalversion 追加 -g<sha>/-dirty, 又不会重复拼接版本串。
           make O=out ARCH=arm64 LLVM=1 LOCALVERSION= \
             KCFLAGS=-D__ANDROID_COMMON_KERNEL__ -j"$(nproc)" Image
           KREL="$(cat out/include/config/kernel.release)"
           echo "kernel.release = $KREL"
-          EXPECTED="${{ inputs.kernel_version }}.${{ inputs.sub_level }}-android15-8${CUSTOM_SUFFIX}-4k"
+          EXPECTED="${INPUT_KERNEL_VERSION}.${INPUT_SUBLEVEL}-android15-8${CUSTOM_SUFFIX}-4k"
           [ "$KREL" = "$EXPECTED" ] || { echo "::error::版本串不匹配: 期望 $EXPECTED 实际 $KREL"; exit 1; }
           {
             echo "KERNEL_IMAGE=$PWD/out/arch/arm64/boot/Image"
@@ -413,11 +465,11 @@ jobs:
           cp "$GKI_ROOT/common/out/include/config/kernel.release" "$OUT/kernel.release"
           {
             echo "KERNEL_RELEASE=$KERNEL_RELEASE"
-            echo "ANDROID_VERSION=${{ inputs.android_version }}"
-            echo "KERNEL_VERSION=${{ inputs.kernel_version }}"
-            echo "SUBLEVEL=${{ inputs.sub_level }}"
-            echo "SNAPSHOT=${{ inputs.snapshot }}"
-            echo "BASELINE_COMMIT=${{ inputs.baseline_commit }}"
+            printf 'ANDROID_VERSION=%s\n' "$INPUT_ANDROID_VERSION"
+            printf 'KERNEL_VERSION=%s\n' "$INPUT_KERNEL_VERSION"
+            printf 'SUBLEVEL=%s\n' "$INPUT_SUBLEVEL"
+            printf 'SNAPSHOT=%s\n' "$INPUT_SNAPSHOT"
+            printf 'BASELINE_COMMIT=%s\n' "$INPUT_BASELINE_COMMIT"
             cat "$GKI_ROOT/ci-build-info.env"
             echo "BUILD_RUN=${{ github.run_number }}"
             echo "BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -436,12 +488,16 @@ jobs:
           # 否则刷入端 unzip 后拿到的是不可执行的 magiskboot/busybox。
           chmod -R 755 "$AK3/tools"
           chmod 755 "$AK3/META-INF/com/google/android/update-binary" "$AK3/anykernel.sh"
-          ZIP_NAME="${{ inputs.android_version }}-${{ inputs.kernel_version }}.${{ inputs.sub_level }}-${{ inputs.snapshot }}-AnyKernel3.zip"
+          ZIP_NAME="${INPUT_ANDROID_VERSION}-${INPUT_KERNEL_VERSION}.${INPUT_SUBLEVEL}-${INPUT_SNAPSHOT}-AnyKernel3.zip"
           cp "$KERNEL_IMAGE" "$AK3/Image"
           rm -f "$DIST/$ZIP_NAME"
           ( cd "$AK3" && zip -q -r "$DIST/$ZIP_NAME" ./* )
           rm -f "$AK3/Image"
           [ -s "$DIST/$ZIP_NAME" ] || { echo "::error::AnyKernel3 打包失败"; exit 1; }
+          ZIP_LIST="$(unzip -Z1 "$DIST/$ZIP_NAME")"
+          for entry in anykernel.sh Image tools/ak3-core.sh META-INF/com/google/android/update-binary META-INF/com/google/android/updater-script; do
+            grep -qxF "$entry" <<< "$ZIP_LIST" || { echo "::error::AnyKernel3 缺少 $entry"; exit 1; }
+          done
           unzip -l "$DIST/$ZIP_NAME" | tail -6
           ls -lh "$DIST/$ZIP_NAME"
           echo "AK3_ZIP=$DIST/$ZIP_NAME" >> "$GITHUB_ENV"

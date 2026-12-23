@@ -18,14 +18,14 @@
 - **版本串**：形如 `6.6.<SUBLEVEL>-android15-8[-<可选后缀>]-4k`（`uname -r`）。`-android15-8`
   对应 KMI（`BRANCH=android15-6.6` 的 `KMI_GENERATION=8`），`-4k` 是页大小；可选后缀默认为空，
   即默认版本串为 `6.6.158-android15-8-4k`
-- **状态**：既有 GKI 2.0 基线已在真机开机验证；LZ4KDS + SDDC 升级为本次新增，已通过 CI 6.6.158 完整构建和 QEMU aarch64 实际启动/SDDC 读写冒烟，尚待真机刷入确认（见下方与 [`third_party/lz4kds/README.md`](third_party/lz4kds/README.md)）
+- **状态**：既有 GKI 2.0 基线已在真机开机验证；LZ4KDS + SDDC 在提交 `890de12` 上通过过 CI 6.6.158 构建和 QEMU aarch64 冒烟。**当前工作区又应用了本地审计加固，尚未重新执行内核完整构建/QEMU/真机验证**；在下一次 CI 和目标设备长稳通过前，不应把旧运行记录当作加固后源码的验证结论（详见 [`third_party/lz4kds/README.md`](third_party/lz4kds/README.md)）
 - **LZ4KDS + SDDC zram 驱动**：由 `third_party/lz4kds/` 引入 [COMICFLY/COMICFLY-zram-lz4kds](https://github.com/COMICFLY/COMICFLY-zram-lz4kds)（固定提交 `ce913f7a553169f1bf5eaa301bcb59001ee5305b`）的 `crystal_hybridswap` 实现，并从其原目标 6.1 GKI 迁移到 6.6.158。
-  - **形态**：`drivers/block/crystal_hybridswap/` 是参考项目自带的私有 zram 驱动（注册兼容的 `/dev/zram*`、zram-control、sysfs ABI），由 `CONFIG_CRYSTAL_HYBRIDSWAP=y` 内建进 `Image` 并**关闭通用 `CONFIG_ZRAM`**（二者互斥）；`CONFIG_ZSMALLOC=y` 内建。
+  - **形态**：`drivers/block/crystal_hybridswap/` 是参考项目自带的私有 zram 驱动，由 `CONFIG_CRYSTAL_HYBRIDSWAP=y` 内建进 `Image` 并**关闭通用 `CONFIG_ZRAM`**（二者互斥；`CONFIG_ZSMALLOC=y` 内建）。它注册 `/dev/zram*`、zram-control 和基础 sysfs，但仅支持内建 `bool`；默认 `ZRAM_MULTI_COMP=n`，不提供通用 6.6 zram 的 `recomp_algorithm`/`recompress` 节点。依赖这些节点的用户态脚本不兼容；若需要完整重压缩 ABI，必须先修复并压测相关路径后显式启用。
   - **算法**：默认 `CONFIG_CRYSTAL_HYBRIDSWAP_ZRAM_DEF_COMP="lz4kds"`。驱动不注册全局 Crypto API，而是在私有 zcomp `backend_ops` 中提供 `lz4kds`（LZ4KD 普通编码 + delta 编码，支持 SDDC）与 `lz4kd`（纯普通编码，无 delta）；`CONFIG_CRYSTAL_HYBRIDSWAP_SDDC=y` 开启 SDDC 跨页去重（`REF / ALIAS / DELTA`），`CONFIG_CRYSTAL_HYBRIDSWAP_SDDC_LZ4KD=y` 提供 LZ4KD delta codec，`CONFIG_CRYSTAL_HYBRIDSWAP_SDDC_ZMS_NATIVE=y` 保留写回 ZMS 的原生 DELTA/ALIAS 线格式。
   - **启动兼容**：[`lz4kds-builtin-modules.patch`](third_party/lz4kds/lz4kds-builtin-modules.patch) 修改 `kernel/module/main.c` 的静默替代名单，当 `CONFIG_CRYSTAL_HYBRIDSWAP`（或 `CONFIG_ZRAM`）内建时，厂商 first-stage init 对 `zram.ko`、`zsmalloc.ko`、`lzo`/`lzo_rle` 的加载请求返回成功但不加载外部模块，避免卡第一屏；显式 `module_blacklist=` 语义不变。
-  - **6.6 迁移**：参考仓库面向 `android14-6.1`，已适配 6.6 ACK：泛型 6.6 不提供厂商私有 `check_charging_state()`，在 `zram_drv.c` 内保留恒 true 的兼容桩（挂起由 `crystal_hybridswap_system_sleeping()` 另行拦截 ZMS GC）；`>=6.5` 的 `blkdev_get_by_dev`/`blkdev_put`/`zram_open`、`>=6.4` 的 `struct class` const 等分支按 6.6 真实 API 编译验证。参考实现的 6.1 XArray `XA_ZERO_ENTRY` 修复及 SDDC/LZ4KD 算法逻辑未改动。详见 [`third_party/lz4kds/README.md`](third_party/lz4kds/README.md)。
-  - **取代旧方案**：原 `third_party/lz4kd/`（`crypto/lz4kd` 仅普通 LZ4KD、无 SDDC）及 KernelSU 切换模块已移除；需要旧版可回退到 Git 历史提交 `fb7cbf2`。`--no-lz4kds`（兼容旧名 `--no-lz4kd`）可跳过本驱动，回到基线通用 zram。
-  - **验证结果与边界**：本次在 GitHub Actions 用 clang-19 对 6.6.158 完整构建并做配置/符号校验（run [51304673292](https://github.com/WGecy/gki-2.0-generic-kernel/actions/runs/51304673292)，`Image` 45 MiB / AnyKernel3 artifact 可用）。随后用该 `Image` 在 QEMU aarch64 `virt` 真正启动（run [51311219942](https://github.com/WGecy/gki-2.0-generic-kernel/actions/runs/51311219942)）：6.6.158 内核正常初始化内建驱动，`comp_algorithm` 显示 `[lz4kds]`，64 页合成负载触发 `refs=1 / aliases=15 / deltas=32`、`saved_bytes=190736`、`conversion_failures=0`、`decode_failures=0`，ALIAS 与多个 DELTA 槽读回逐字节一致。**尚未在 GKI 2.0 真机刷入**：真实 OEM first-stage init/厂商模块加载、开机 swap 与长时间稳定性需上机确认，QEMU 数据不代表真机收益；详见第三方目录 README。
+  - **6.6 迁移**：参考仓库面向 `android14-6.1`，已适配 6.6 ACK：泛型 6.6 不提供厂商私有 `check_charging_state()`，改用 ACK 导出的 `power_supply_is_system_supplied()` 门控 ZMS 后台 GC：电池供电默认关闭，root 可设模块参数 `zms_gc_on_battery=1` 允许；挂起仍由 `crystal_hybridswap_system_sleeping()` 拦截；`>=6.5` 的 `blkdev_get_by_dev`/`blkdev_put`/`zram_open`、`>=6.4` 的 `struct class` const 等分支按 6.6 真实 API 编译验证。审计后还在本地修复了 SDDC 引用存活、页哈希/delta proof 完整性、LZ4KD 小 offset 重叠拷贝 UB、GKI memcg 条目永久泄漏、ZMS 容量/代际校验与忙等、GC 续跑/丢唤醒、自动写回错误掩盖/重复记账、zram 初始化失败空指针、native huge 统计和 sysfs 输入截断等问题。**加固后的代码尚未重新内核编译**；完整清单见 [`third_party/lz4kds/README.md`](third_party/lz4kds/README.md)。
+  - **取代旧方案**：原 `third_party/lz4kd/`（`crypto/lz4kd` 仅普通 LZ4KD、无 SDDC）及 KernelSU 切换模块已移除；需要旧版可回退到 Git 历史提交 `fb7cbf2`。`--no-lz4kds`（兼容旧名 `--no-lz4kd`）只支持在干净内核树上跳过本驱动；同一内核树重跑只允许开关组合一致，脚本用 `.ci-integrate.state` 记录并拒绝切换，不会假称已回滚。旧版开机后 `swapoff → reset → swapon` 的切换模块也不适合作为生产回退机制。
+  - **验证结果与边界（加固前历史记录）**：提交 `890de12` 在 GitHub Actions 用 clang-19 对 6.6.158 完整构建并做配置/符号校验（run [51304673292](https://github.com/WGecy/gki-2.0-generic-kernel/actions/runs/51304673292)，`Image` 45 MiB / AnyKernel3 artifact 可用）。随后用该 `Image` 在 QEMU aarch64 `virt` 真正启动（run [51311219942](https://github.com/WGecy/gki-2.0-generic-kernel/actions/runs/51311219942)）：6.6.158 内核正常初始化内建驱动，`comp_algorithm` 显示 `[lz4kds]`，64 页合成负载触发 `refs=1 / aliases=15 / deltas=32`、`saved_bytes=190736`、`conversion_failures=0`、`decode_failures=0`，ALIAS 与多个 DELTA 槽读回逐字节一致。**尚未在 GKI 2.0 真机刷入**：真实 OEM first-stage init/厂商模块加载、开机 swap 与长时间稳定性需上机确认，QEMU 数据不代表真机收益；详见第三方目录 README。
 
 ## 通用补丁 1：vermagic / CRC 绕过做什么
 
@@ -88,7 +88,7 @@ pack-boot.sh <stock boot.img> <Image> <out.img>
   → 用 `third_party/AnyKernel3` 打成 `android15-6.6.158-2026-09-AnyKernel3.zip` → 上传 artifact。
 - `kernel-android15-6-6.yml`：手动触发（`workflow_dispatch`）。读 `data/android15/6.6.json` 的 `entries`
   生成矩阵，逐个调用 `build.yml`。输入：`ksu_branch`、`susfs_branch`、`adios_lock`(off|cpq|all)、
-  `custom_suffix`、`build_time`。
+  `custom_suffix`、`build_time`。`build.yml` 先校验所有输入（SHA/版本/URL/分支引用/后缀字符白名单等），再通过环境变量和带引号的 shell 展开使用；不会把 workflow 输入直接插值进命令字符串。构建前还会运行 `scripts/test-lz4kd-host.sh`：用宿主 GCC 编译未修改的标量 LZ4KD 源码，执行普通页（含 offset 2..31 重复串）与 delta 的确定性往返测试。该测试只覆盖纯 codec，不等同于内核集成/真机验证。
 
   BakaSU 按[官方文档](https://bakasu.org/guide/build)做**内建（Built-In）**集成：把
   `WGecy/BakaSU` 的 `kernel/` 以软链接放进内核树的 `drivers/kernelsu`，defconfig 打开
@@ -113,7 +113,7 @@ pack-boot.sh <stock boot.img> <Image> <out.img>
 | `third_party/fusebpf/` | `fusebpf-lookup-revalidate-v3.patch`、`fusebpf-no-eexist.patch`（FUSE 直通 lookup 重新校验 + EEXIST→ENOENT 归一化，v3） | stage 2：`patch -p1`，无运行时开关、无配置项 |
 | `third_party/unicode_bypass/` | `fusebpf-unicode-bypass-fix.patch`（UTF-8 归一化不再忽略零宽字符） | stage 5：`patch -p1`，需 `CONFIG_UNICODE=y` |
 | `third_party/lz4kds/` | `crystal_hybridswap/`（参考项目驱动源码，含 `zcomp.c`、`zram_drv.c`、`zms.c`、`sddc/crystal_sddc.c`、`sddc/lz4kd/`、`sddc/DESIGN.md` 等）、`include/linux/crystal_hybridswap.h`、`lz4kds-builtin-modules.patch`（`kernel/module/main.c` 静默替代名单，覆盖内建 Crystal zram/zsmalloc/lzo）、`README.md`（来源/授权/6.6 迁移与验证说明）、`LICENSE`、`UPSTREAM-README.md` | stage 6+7：整目录拷贝到 `drivers/block/crystal_hybridswap/` 并在 `drivers/block/Kconfig`、`Makefile` 挂接；对 `kernel/module/main.c` 应用静默替代补丁；写入 `# CONFIG_ZRAM is not set`、`CONFIG_ZSMALLOC=y`、`CONFIG_CRYSTAL_HYBRIDSWAP=y`、`..._ZRAM_WRITEBACK=y`、`..._ZRAM_TRACK_ENTRY_ACTIME=y`、`..._SDDC=y`、`..._SDDC_LZ4KD=y`、`..._SDDC_ZMS_NATIVE=y`、`CONFIG_CRYSTAL_HYBRIDSWAP_ZRAM_DEF_COMP="lz4kds"`，从 `modules.bzl` 移除 zram.ko/zsmalloc.ko 条目；只刷内核即默认 `lz4kds`（`--no-lz4kds` 可跳过） |
-| `third_party/AnyKernel3/` | 打包脚本与工具 | 编译完成后把 Image 打成可直刷 zip |
+| `third_party/AnyKernel3/` | 打包脚本与工具（已清理 Wild Kernels 品牌；只接受 Android 15 + 运行内核 `6.6.*-android15-*4k*`，后端同时校验版本节点） | 编译完成后把 Image 打成 zip；真机长稳前视为实验性，务必保留 stock boot 备份 |
 
 fusebpf/Unicode 补丁的文件名与发布用的 `fusebpf-fix.zip` 内**一字不差**：换新补丁时把 zip 解压后直接覆盖
 `third_party/fusebpf/` 与 `third_party/unicode_bypass/` 即可，不必改名，也不必改
@@ -122,7 +122,7 @@ fusebpf/Unicode 补丁的文件名与发布用的 `fusebpf-fix.zip` 内**一字�
 
 集成顺序固定为 BakaSU → fusebpf → SUSFS → ADIOS → Unicode → LZ4KDS+SDDC → defconfig；每个 stage 应用补丁后都会
 校验落点标记（例如 fusebpf 的 `fuse_lookup_revalidate_initialize/backing/finalize`、Unicode 的
-`utf8data[64080]`、LZ4KDS 的 `crystal_hybridswap/sddc/crystal_sddc.c`、`lz4kds_backend_compress_delta`、`sddc/lz4kd/lz4kd_encode_delta.o`、6.6 充电状态兼容桩与 `kernel/module/main.c` 的 `builtin_module_shadowed`），缺失即构建失败，不会静默跳过。
+`utf8data[64080]`、LZ4KDS 的 `crystal_hybridswap/sddc/crystal_sddc.c`、`lz4kds_backend_compress_delta`、`sddc/lz4kd/lz4kd_encode_delta.o`、6.6 电源状态充电门控、`zram_destroy_comp_instances`、`zms_load_ref_checked`、GKI memcg 生命周期防护、SDDC 提交后引用存活保护与 `kernel/module/main.c` 的 `builtin_module_shadowed`）。任一补丁失败或落点缺失即构建失败；不再为“幂等”删除补丁 rejects。
 
 ## 从零复现
 

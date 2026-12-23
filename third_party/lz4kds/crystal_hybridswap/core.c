@@ -2082,10 +2082,18 @@ static void crystal_hybridswap_force_swapout_workfn(struct work_struct *work)
 	atomic64_set(&chs.stats.multi_zram_force_swapout_devices,
 		eligible_devices);
 
-	ret = wb_stats.written_pages ?
-		(wb_stats.written_pages > INT_MAX ? INT_MAX :
-		 (int)wb_stats.written_pages) :
-		(first_ret ? first_ret : -ENODATA);
+	/*
+	 * Partial progress does not make a failed writeback successful: keep the
+	 * first error visible to callers, pressure reporting and auto backoff.
+	 * Written pages remain available in wb_stats and the device statistics.
+	 */
+	if (first_ret)
+		ret = first_ret;
+	else if (wb_stats.written_pages)
+		ret = wb_stats.written_pages > INT_MAX ? INT_MAX :
+			(int)wb_stats.written_pages;
+	else
+		ret = -ENODATA;
 	crystal_hybridswap_record_force_swapout_result(req, &wb_stats, ret);
 	if (req->auto_req)
 		crystal_hybridswap_auto_record_result(ret,
@@ -2236,12 +2244,11 @@ static void crystal_hybridswap_writeback_workfn(struct work_struct *work)
 	if (!written_pages && ret > 0)
 		written_pages = ret;
 	crystal_hybridswap_record_writeback(mode, pages, ret, written_pages);
-	if (auto_req && ret)
-		crystal_hybridswap_auto_record_result(ret, written_pages, false);
 	if (ret == -ENODATA) {
 		atomic64_inc(&chs.stats.writeback_skipped);
 		atomic64_inc(&chs.stats.writeback_no_data);
 		if (auto_req) {
+			crystal_hybridswap_auto_record_result(ret, written_pages, false);
 			scnprintf(detail, sizeof(detail),
 				"dev=%s mode=%s requested=%lld force=%d scanned=%lu eligible=%lu written=%lld filtered=%lu reason=no_matching_pages",
 				dev_name(dev), mode, pages, force,
@@ -2259,6 +2266,8 @@ static void crystal_hybridswap_writeback_workfn(struct work_struct *work)
 					   "writeback_no_data");
 	} else if (ret < 0) {
 		atomic64_inc(&chs.stats.writeback_error);
+		if (auto_req)
+			crystal_hybridswap_auto_record_result(ret, written_pages, false);
 		if (auto_req && crystal_hybridswap_auto_result_needs_backoff(ret,
 				written_pages)) {
 			scnprintf(detail, sizeof(detail),

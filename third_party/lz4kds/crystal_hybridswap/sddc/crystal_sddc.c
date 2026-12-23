@@ -793,7 +793,7 @@ static int crystal_sddc_hash_stream_page(struct crystal_sddc *sddc,
 	return 0;
 }
 
-static void crystal_sddc_check_page_hash(struct crystal_sddc *sddc,
+static int crystal_sddc_check_page_hash(struct crystal_sddc *sddc,
 		u32 index, u64 mutation_seq, const struct crystal_sddc_ref *ref,
 		enum crystal_sddc_kind kind, u32 ref_size, u32 target_size,
 		u32 wire_size, u32 expected_hash, const void *page_data,
@@ -802,16 +802,16 @@ static void crystal_sddc_check_page_hash(struct crystal_sddc *sddc,
 	u32 actual_hash;
 
 	if (!sddc || !page_data)
-		return;
+		return 0;
 	if (!expected_hash) {
 		atomic64_inc(&sddc->stats.integrity_skipped);
-		return;
+		return 0;
 	}
 
 	atomic64_inc(&sddc->stats.integrity_checks);
 	actual_hash = crystal_sddc_page_hash(page_data);
 	if (actual_hash == expected_hash)
-		return;
+		return 0;
 
 	atomic64_inc(&sddc->stats.integrity_failures);
 	chs_log_ratelimited(CHS_LOG_ERR,
@@ -821,6 +821,7 @@ static void crystal_sddc_check_page_hash(struct crystal_sddc *sddc,
 		ref ? ref->cookie.generation : 0, ref_size, target_size,
 		wire_size, mutation_seq, expected_hash, actual_hash,
 		ref ? refcount_read(&ref->refs) : 0);
+	return -EIO;
 }
 
 static struct crystal_sddc_workspace *
@@ -1980,15 +1981,24 @@ static bool crystal_sddc_try_alias_from_source(struct crystal_sddc *sddc,
 		atomic64_inc(&sddc->stats.conversion_failures);
 		goto out;
 	}
+	/*
+	 * commit_target transfers the conversion owner to the target slot and
+	 * drops its lock before returning.  Hold one extra pin across the index
+	 * update below so a concurrent free of the source/target slots cannot
+	 * release and kfree @ref while promote_candidate() still reads it.
+	 */
+	refcount_inc(&ref->refs);
 	if (crystal_sddc_commit_target(sddc, target, ref,
 			CRYSTAL_SDDC_ALIAS, 0, 0, &target_state,
 			page_hash)) {
 		crystal_sddc_index_promote_candidate(sddc, candidate, source,
 				ref);
+		crystal_sddc_ref_put(ref);
 		source->ref = NULL;
 		committed = true;
 		goto out;
 	}
+	crystal_sddc_ref_put(ref);
 
 	atomic64_inc(&sddc->stats.conversion_failures);
 	goto out;
@@ -2119,7 +2129,8 @@ static bool crystal_sddc_try_delta_from_source(struct crystal_sddc *sddc,
 				workspace->ref_data, source->key.size,
 				workspace->proof, &proof_len);
 		zcomp_stream_put(sddc->zram->comps[target->prio]);
-		if (proof_ret || proof_len != target->size) {
+		if (proof_ret || proof_len != target->size ||
+		    memcmp(workspace->proof, target_data, target->size)) {
 			atomic64_inc(&sddc->stats.delta_proof_failures);
 			goto out;
 		}
@@ -2161,15 +2172,19 @@ static bool crystal_sddc_try_delta_from_source(struct crystal_sddc *sddc,
 	memcpy(dst, workspace->wire, wire_size);
 	zs_unmap_object(sddc->zram->mem_pool, handle);
 
+	/* Keep @ref alive until the post-commit index update finishes. */
+	refcount_inc(&ref->refs);
 	if (crystal_sddc_commit_target(sddc, target, ref,
 			CRYSTAL_SDDC_DELTA, handle, wire_size, &target_state,
 			target_page_hash)) {
 		crystal_sddc_index_promote_candidate(sddc, candidate, source,
 				ref);
+		crystal_sddc_ref_put(ref);
 		source->ref = NULL;
 		committed = true;
 		goto out;
 	}
+	crystal_sddc_ref_put(ref);
 
 	atomic64_inc(&sddc->stats.conversion_failures);
 free_handle:
@@ -3318,7 +3333,7 @@ int crystal_sddc_read_page(struct zram *zram, struct page *page, u32 index)
 					   &size, true);
 	if (!ret) {
 		if (size == PAGE_SIZE)
-			crystal_sddc_check_page_hash(sddc, index, mutation_seq,
+			ret = crystal_sddc_check_page_hash(sddc, index, mutation_seq,
 				ref, kind, ref->size, target_size, wire_size,
 				page_hash, dst, "resident_read");
 		else
@@ -3372,7 +3387,7 @@ int crystal_sddc_read_page_locked(struct zram *zram, struct page *page,
 					 true);
 	if (!ret) {
 		if (size == PAGE_SIZE)
-			crystal_sddc_check_page_hash(sddc, index, mutation_seq,
+			ret = crystal_sddc_check_page_hash(sddc, index, mutation_seq,
 				ref, kind, ref->size, target_size, wire_size,
 				page_hash, dst, "resident_read_locked");
 		else
@@ -3860,7 +3875,7 @@ static int crystal_sddc_native_wb_restore_ref(struct crystal_sddc *sddc,
 			&size, true);
 	if (!ret) {
 		if (size == PAGE_SIZE)
-			crystal_sddc_check_page_hash(sddc, index,
+			ret = crystal_sddc_check_page_hash(sddc, index,
 				snapshot->mutation_seq, ref, kind, ref->size,
 				target_size, (u32)wire_size, snapshot->page_hash,
 				dst, "native_wb_read");
