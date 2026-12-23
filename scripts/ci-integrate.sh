@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-#  GKI 2.0 内核集成脚本 —— BakaSU + fusebpf + SUSFS + ADIOS + Unicode 绕过
+#  GKI 2.0 内核集成脚本 —— BakaSU + fusebpf + SUSFS + ADIOS + Unicode 绕过 + LZ4KD
 # ----------------------------------------------------------------------------
 #  在 "$GKI_ROOT/common" (ACK 基线 + patches/*.patch 已 git am 到位的内核树) 之上:
 #    1. 集成 BakaSU (KernelSU, Built-In 内建 CONFIG_KSU=y): drivers/kernelsu 符号链接 + Makefile/Kconfig
@@ -9,7 +9,10 @@
 #    4. 应用 ADIOS IO 调度器 (third_party/adios) 并强制其为默认调度器 (elevator_get_default());
 #       运行时切换拦截由 --adios-lock 决定: off(默认)=不拦截, cpq=只拦 cpq, all=只允许 adios
 #    5. 应用 Unicode 零宽字符绕过补丁 (third_party/unicode_bypass, 去掉归一化里的 ignore 类)
-#    6. 写入 KSU / SUSFS / ADIOS / Unicode 的 defconfig 配置项 (fusebpf 无配置项, 无条件生效)
+#    6. 应用 LZ4KD zram 压缩算法 (third_party/lz4kd: crypto/lz4kd + zram 注册/默认算法选项)
+#       并给 kernel/module/main.c 打内建模块静默替代补丁 (厂商 zram.ko/zsmalloc.ko 加载返回成功但不加载)
+#    7. 写入 KSU / SUSFS / ADIOS / Unicode / LZ4KD 的 defconfig 配置项 (fusebpf 无配置项, 无条件生效);
+#       LZ4KD 启用时把 zram/zsmalloc 改为内建 (=y), 只编译 Image 时默认算法才会作用到设备
 #  脚本幂等: 重复执行只更新 KernelSU/SUSFS 源码, 已应用的补丁自动跳过。
 #
 #  关于 BakaSU 内建集成 (官方文档 https://bakasu.org/guide/build):
@@ -42,6 +45,7 @@
 #    --no-nomount          兼容旧用法, 现在什么都不做 (上游 BakaSU 已移除 NoMount)
 #    --no-adios            跳过 ADIOS IO 调度器
 #    --no-unicode          跳过 Unicode 零宽字符绕过补丁 (third_party/unicode_bypass)
+#    --no-lz4kd            跳过 LZ4KD zram 压缩算法 (third_party/lz4kd; 默认内建 crypto/lz4kd + zram/zsmalloc, 默认算法 lz4kd)
 #    --adios-lock MODE     ADIOS 运行时切换拦截: off|cpq|all (默认 off)
 #                          注意: 只影响"拦截", 不影响默认调度器 —— 只要没加 --no-adios,
 #                          elevator_get_default() 都会被改成 adios
@@ -69,6 +73,7 @@ ENABLE_FUSEBPF=1
 ENABLE_SUSFS=1
 ENABLE_ADIOS=1
 ENABLE_UNICODE=1
+ENABLE_LZ4KD=1
 
 # 补丁文件名刻意与上传的 fusebpf-fix.zip 内保持一字不差:
 # 拿到新补丁时直接覆盖这两个目录即可, 不需要再改名或改动本脚本。
@@ -76,6 +81,8 @@ ENABLE_UNICODE=1
 FUSEBPF_PATCH="fusebpf-lookup-revalidate-v3.patch"
 FUSEBPF_EEXIST_PATCH="fusebpf-no-eexist.patch"
 UNICODE_PATCH="fusebpf-unicode-bypass-fix.patch"
+LZ4KD_PATCH="lz4kd-gki-6.6.patch"
+LZ4KD_MODULE_PATCH="lz4kd-builtin-modules.patch"
 ADIOS_LOCK="off"
 ALLOW_REJ=0
 
@@ -101,6 +108,7 @@ while [ $# -gt 0 ]; do
     --no-fusebpf)      ENABLE_FUSEBPF=0; shift ;;
     --no-adios)        ENABLE_ADIOS=0; shift ;;
     --no-unicode)      ENABLE_UNICODE=0; shift ;;
+    --no-lz4kd)        ENABLE_LZ4KD=0; shift ;;
     --adios-lock)      ADIOS_LOCK="${2:?}"; shift 2 ;;
     --adios-lock=*)    ADIOS_LOCK="${1#*=}"; shift ;;
     --no-adios-lock)   ADIOS_LOCK="off"; shift ;;
@@ -119,6 +127,7 @@ log "KernelSU   : $KSU_REPO @ $KSU_BRANCH"
 [ "$ENABLE_FUSEBPF" = 1 ] && log "fusebpf    : third_party/fusebpf (v3, 内建生效)"
 [ "$ENABLE_SUSFS" = 1 ]   && log "SUSFS      : $SUSFS_REPO @ $SUSFS_BRANCH"
 [ "$ENABLE_UNICODE" = 1 ] && log "Unicode    : third_party/unicode_bypass (零宽字符绕过修复)"
+[ "$ENABLE_LZ4KD" = 1 ]   && log "LZ4KD      : third_party/lz4kd (crypto/lz4kd + zram/zsmalloc 内建, 默认 lz4kd, 模块静默替代)"
 
 # ============================================================================
 #  通用小工具
@@ -234,7 +243,7 @@ apply_patch_file() {  # apply_patch_file FILE DESC  (返回非 0 表示有 hunk 
 #  1. BakaSU (KernelSU) 集成
 # ============================================================================
 stage_ksu() {
-  log "=========== [1/6] 集成 BakaSU (KernelSU) ==========="
+  log "=========== [1/7] 集成 BakaSU (KernelSU) ==========="
   local ksu_dir="$GKI_ROOT/KernelSU"
   local drivers="$COMMON/drivers"
 
@@ -316,7 +325,7 @@ stage_ksu() {
 #  2. fusebpf 内核侧补丁 (third_party/fusebpf, v3 上游式实现)
 # ============================================================================
 stage_fusebpf() {
-  log "=========== [2/6] 应用 fusebpf 内核侧补丁 (v3) ==========="
+  log "=========== [2/7] 应用 fusebpf 内核侧补丁 (v3) ==========="
   # 补丁只来自本仓库 third_party/fusebpf (KSU 仓库的 kernel-patches/fusebpf 已随开关下线删除)
   local src="$WORKSPACE/third_party/fusebpf"
   local patch="$src/$FUSEBPF_PATCH"
@@ -356,7 +365,7 @@ stage_fusebpf() {
 #  3. SUSFS (gitlab simonpunk 上游)
 # ============================================================================
 stage_susfs() {
-  log "=========== [3/6] 应用 SUSFS 补丁 ==========="
+  log "=========== [3/7] 应用 SUSFS 补丁 ==========="
   local susfs_dir="$GKI_ROOT/susfs4ksu"
   local patch_name="50_add_susfs_in_gki-${ANDROID_VERSION}-${KERNEL_VERSION}.patch"
 
@@ -525,7 +534,7 @@ inject_adios_lock() {  # inject_adios_lock MODE(off|cpq|all)
 }
 
 stage_adios() {
-  log "=========== [4/6] 应用 ADIOS IO 调度器 ==========="
+  log "=========== [4/7] 应用 ADIOS IO 调度器 ==========="
   local src="$WORKSPACE/third_party/adios"
   local patch="$src/14-adios.patch"
   [ -f "$patch" ] || die "ADIOS 补丁缺失: $patch"
@@ -555,7 +564,7 @@ stage_adios() {
 #  5. Unicode 零宽字符绕过 (third_party/unicode_bypass)
 # ============================================================================
 stage_unicode_bypass() {
-  log "=========== [5/6] 应用 Unicode 零宽字符绕过补丁 ==========="
+  log "=========== [5/7] 应用 Unicode 零宽字符绕过补丁 ==========="
   local src="$WORKSPACE/third_party/unicode_bypass"
   local patch="$src/$UNICODE_PATCH"
   [ -f "$patch" ] || die "Unicode 绕过补丁缺失: $patch"
@@ -574,10 +583,55 @@ stage_unicode_bypass() {
 }
 
 # ============================================================================
-#  6. defconfig 配置项
+#  6. LZ4KD zram 压缩算法 (third_party/lz4kd)
+# ============================================================================
+stage_lz4kd() {
+  log "=========== [6/7] 应用 LZ4KD zram 压缩算法 ==========="
+  local src="$WORKSPACE/third_party/lz4kd"
+  local patch="$src/$LZ4KD_PATCH"
+  local modpatch="$src/$LZ4KD_MODULE_PATCH"
+  [ -f "$patch" ] || die "LZ4KD 补丁缺失: $patch"
+  [ -f "$modpatch" ] || die "LZ4KD 内建模块替代补丁缺失: $modpatch"
+
+  # 补丁来自 third_party/lz4kd (裸 git diff, 只能 git apply/patch -p1, 不能放进 patches/ 走 git am):
+  #   - 新增 crypto/lz4kd/: 上游 lava114514/lz4kd-lkm 的 kernel/src 原样移植
+  #   - crypto/Kconfig + crypto/Makefile: 注册 CONFIG_LZ4KD (放在 Compression 菜单内)
+  #   - drivers/block/zram/Kconfig: ZRAM_DEF_COMP_LZ4KD 选项 + 默认算法串 "lz4kd"
+  #   - drivers/block/zram/zcomp.c: backends[] 加入 lz4kd, sysfs comp_algorithm 可见可选
+  #   (不做 primary 算法锁; 默认算法由 Kconfig 提供, 后续写入交给正常 zram/sysfs 语义)
+  apply_patch_file "$patch" "LZ4KD 补丁 (crypto/lz4kd + zram)" || true
+
+  # 第二个补丁: 适配自 WGecy/ReSukiSU-Ultra-Kernel 的 6.6 lz4kd.patch 里 kernel/module/main.c 的
+  # 静默模块黑名单思路, 按 ACK 6.6.158 重写为独立小补丁:
+  #   - zram/zsmalloc (以及已内建的 lzo/lzo_rle) 的厂商 .ko 仍会被 first-stage init/modprobe 请求加载;
+  #   - 内建实现已注册时, 外部同名模块加载返回 -EEXIST/-EPERM 可能让 init 自动加载流程中止, 导致卡开机;
+  #   - 因此在内建的精确名字集合上, load_module() 记录日志后直接以 err==0 返回成功, 不加载外部模块;
+  #   - 用户显式 module_blacklist= 参数保持原有 -EPERM 行为; 非内建(=m)配置不命中该集合。
+  apply_patch_file "$modpatch" "LZ4KD 内建模块静默替代补丁 (kernel/module/main.c)" || true
+
+  verify_marker crypto/lz4kd/lz4kd_crypto.c 'crypto_register_alg(&alg_lz4kd)' 'LZ4KD compression 算法注册'
+  verify_marker crypto/lz4kd/lz4kd_crypto.c 'crypto_register_scomp(&scomp)' 'LZ4KD scomp 算法注册'
+  verify_marker crypto/lz4kd/Kconfig 'config LZ4KD' 'LZ4KD Kconfig'
+  verify_marker crypto/Kconfig 'source "crypto/lz4kd/Kconfig"' 'crypto/Kconfig 引入 LZ4KD'
+  verify_marker crypto/Makefile 'obj-$(CONFIG_LZ4KD) += lz4kd/' 'LZ4KD 编译目标'
+  verify_marker drivers/block/zram/Kconfig 'config ZRAM_DEF_COMP_LZ4KD' 'zram 默认算法 Kconfig'
+  verify_marker drivers/block/zram/Kconfig 'depends on LZ4KD' 'zram 默认算法依赖 LZ4KD'
+  verify_marker drivers/block/zram/Kconfig 'default "lz4kd" if ZRAM_DEF_COMP_LZ4KD' 'zram 默认算法串'
+  verify_marker drivers/block/zram/zcomp.c '#if IS_ENABLED(CONFIG_LZ4KD)' 'zram backends 条件编译 LZ4KD'
+  verify_marker drivers/block/zram/zcomp.c '"lz4kd"' 'zram backends 注册 lz4kd'
+  verify_marker kernel/module/main.c 'static bool builtin_module_shadowed(const char *module_name)' '内建模块静默替代函数'
+  verify_marker kernel/module/main.c 'if (builtin_module_shadowed(info->name))' 'load_module 内建模块分支'
+  verify_marker kernel/module/main.c 'module %s: using built-in implementation, skipping external module' '内建模块替代日志'
+  verify_marker kernel/module/main.c '"zram",' '静默替代名单含 zram'
+  verify_marker kernel/module/main.c '"zsmalloc",' '静默替代名单含 zsmalloc'
+  ok "LZ4KD 集成完成 (内建 crypto/lz4kd + zram/zsmalloc, 默认 lz4kd, 同名厂商模块静默跳过)"
+}
+
+# ============================================================================
+#  7. defconfig 配置项
 # ============================================================================
 stage_defconfig() {
-  log "=========== [6/6] 写入 defconfig (KSU / SUSFS / ADIOS / Unicode) ==========="
+  log "=========== [7/7] 写入 defconfig (KSU / SUSFS / ADIOS / Unicode / LZ4KD) ==========="
   local defconfig="$COMMON/arch/arm64/configs/gki_defconfig"
   [ -f "$defconfig" ] || die "defconfig 不存在: $defconfig"
 
@@ -640,6 +694,30 @@ stage_defconfig() {
     enable_config "$defconfig" 'CONFIG_UNICODE=y'
   fi
 
+  # LZ4KD zram 压缩算法: CONFIG_LZ4KD=y 把算法内建进 vmlinux (启动时注册 crypto comp/scomp "lz4kd")。
+  # 必须同时把 zram/zsmalloc 内建, 否则只编译 Image 时默认算法改动到不了设备:
+  #   * 原基线 CONFIG_ZRAM=m, 而 CI 只 make Image, AnyKernel3 也只打包 Image, 本树编出的 zram.ko
+  #     不进入产物; 设备实际加载厂商 zram.ko, 默认算法与 backends[] 已在厂商编译时固定。
+  #   * CONFIG_ZRAM=y + CONFIG_ZSMALLOC=y 后由本内核的通用 ACK zram 接管 /sys/block/zram0。
+  #   * 同名厂商 .ko 的加载请求由上面的 kernel/module/main.c 补丁静默返回成功 (不再硬失败中断 init)。
+  #   * CONFIG_ZRAM_DEF_COMP_LZ4KD=y -> CONFIG_ZRAM_DEF_COMP="lz4kd"; primary 不做算法锁。
+  if [ "$ENABLE_LZ4KD" = 1 ]; then
+    enable_config "$defconfig" 'CONFIG_ZRAM=y'
+    enable_config "$defconfig" 'CONFIG_ZSMALLOC=y'
+    enable_config "$defconfig" 'CONFIG_LZ4KD=y'
+    enable_config "$defconfig" 'CONFIG_ZRAM_DEF_COMP_LZ4KD=y'
+
+    # modules.bzl 是 GKI 供设备侧构建/打包模块的清单; zram 与 zsmalloc 已内建, 对应模块条目同步移除。
+    local bzl="$COMMON/modules.bzl"
+    if [ -f "$bzl" ] && grep -qE '"drivers/block/zram/zram\.ko"|"mm/zsmalloc\.ko"' "$bzl"; then
+      sed -i '/"drivers\/block\/zram\/zram\.ko",/d; /"mm\/zsmalloc\.ko",/d' "$bzl"
+      if grep -qE '"drivers/block/zram/zram\.ko"|"mm/zsmalloc\.ko"' "$bzl"; then
+        die "modules.bzl: zram.ko / zsmalloc.ko 条目未清理干净 (已改内建)"
+      fi
+      ok "modules.bzl: 已移除 zram.ko / zsmalloc.ko 条目 (zram/zsmalloc 已改内建)"
+    fi
+  fi
+
   # 构建信息 (供工作流生成 release notes)
   {
     echo "KSU_REPO=$KSU_REPO"
@@ -660,6 +738,10 @@ stage_defconfig() {
     echo "ADIOS=$([ "$ENABLE_ADIOS" = 1 ] && echo enabled || echo disabled)"
     echo "ADIOS_LOCK=$([ "$ENABLE_ADIOS" = 1 ] && echo "$ADIOS_LOCK" || echo n/a)"
     echo "ADIOS_DEFAULT=$([ "$ENABLE_ADIOS" = 1 ] && echo enabled || echo disabled)"
+    echo "LZ4KD=$([ "$ENABLE_LZ4KD" = 1 ] && echo enabled || echo disabled)"
+    echo "LZ4KD_ZRAM_DEFAULT=$([ "$ENABLE_LZ4KD" = 1 ] && echo lz4kd || echo baseline)"
+    echo "LZ4KD_ZRAM_BUILTIN=$([ "$ENABLE_LZ4KD" = 1 ] && echo y || echo baseline-module)"
+    echo "LZ4KD_MODULE_SHADOW=$([ "$ENABLE_LZ4KD" = 1 ] && echo zram,zsmalloc,lzo,lzo_rle || echo disabled)"
   } > "$GKI_ROOT/ci-build-info.env"
   ok "构建信息已写入: $GKI_ROOT/ci-build-info.env"
 }
@@ -678,6 +760,7 @@ stage_ksu
 [ "$ENABLE_SUSFS" = 1 ]   && stage_susfs
 [ "$ENABLE_ADIOS" = 1 ]   && stage_adios
 [ "$ENABLE_UNICODE" = 1 ] && stage_unicode_bypass
+[ "$ENABLE_LZ4KD" = 1 ]   && stage_lz4kd
 stage_defconfig
 
 REJ_LIST="$(find "$COMMON" -name '*.rej' | sort || true)"
@@ -700,6 +783,7 @@ log "KernelSU : $KSU_REPO @ $KSU_BRANCH ($KSU_COMMIT)"
 log "KSU 形态 : Built-In (CONFIG_KSU=y), 钩子方式由 BakaSU Kconfig choice 决定"
 [ "$ENABLE_ADIOS" = 1 ]   && log "ADIOS    : third_party/adios (默认调度器=adios, 锁定=$ADIOS_LOCK)"
 [ "$ENABLE_UNICODE" = 1 ] && log "Unicode  : third_party/unicode_bypass (零宽字符绕过修复)"
+[ "$ENABLE_LZ4KD" = 1 ]   && log "LZ4KD    : third_party/lz4kd (crypto/lz4kd + zram/zsmalloc 内建, 默认 lz4kd, 厂商同名模块静默跳过)"
 log "内核树改动: $(git -C "$COMMON" status --porcelain | wc -l) 个文件"
 log "========================================="
-ok "BakaSU (Built-In 内建) + fusebpf + SUSFS + ADIOS + Unicode 集成完成"
+ok "BakaSU (Built-In 内建) + fusebpf + SUSFS + ADIOS + Unicode + LZ4KD 集成完成"

@@ -1,0 +1,6 @@
+id=lz4kd-builtin-switch
+name=LZ4KD Built-in Zram Switch
+version=v1.0.0
+versionCode=1
+author=WGecy
+description=Uses the lz4kd already built into this kernel Image and switches zram0 from the vendor default (lzo-rle) to lz4kd after boot. No lz4kd.ko, no vendor zram replacement.

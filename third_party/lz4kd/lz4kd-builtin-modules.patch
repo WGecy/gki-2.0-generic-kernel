@@ -1,0 +1,63 @@
+diff --git a/kernel/module/main.c b/kernel/module/main.c
+--- a/kernel/module/main.c
++++ b/kernel/module/main.c
+@@ -2411,6 +2411,40 @@
+ 	}
+ 	return false;
+ }
++
++/*
++ * Subsystems that this kernel already provides built-in.  Android's
++ * first-stage init still asks modprobe/init_module for the vendor .ko files
++ * with these names (e.g. system_dlkm's zsmalloc.ko and zram.ko).  If the
++ * external copy fails to load, that loader path may abort boot, so
++ * load_module() reports success without loading it and the already
++ * registered built-in implementation stays in use.
++ *
++ * Names are matched exactly.  This is separate from the user-supplied
++ * module_blacklist= parameter, which keeps its original -EPERM semantics.
++ */
++static bool builtin_module_shadowed(const char *module_name)
++{
++	static const char * const shadowed[] = {
++#if IS_BUILTIN(CONFIG_CRYPTO_LZO)
++		"lzo", "lzo_rle",
++#endif
++#if IS_BUILTIN(CONFIG_ZRAM)
++		"zram",
++#endif
++#if IS_BUILTIN(CONFIG_ZSMALLOC)
++		"zsmalloc",
++#endif
++		NULL,
++	};
++	int i;
++
++	for (i = 0; shadowed[i]; i++)
++		if (!strcmp(module_name, shadowed[i]))
++			return true;
++
++	return false;
++}
+ core_param(module_blacklist, module_blacklist, charp, 0400);
+ 
+ static struct module *layout_and_allocate(struct load_info *info, int flags)
+@@ -2922,6 +2956,18 @@
+ 	if (err)
+ 		goto free_copy;
+ 
++	/*
++	 * A built-in zram/zsmalloc (or lzo) must be allowed to stand in for the
++	 * vendor module of the same name.  Return success (err is still 0) so
++	 * first-stage init's module loading continues instead of aborting on
++	 * an -EEXIST/-EPERM from the external copy.
++	 */
++	if (builtin_module_shadowed(info->name)) {
++		pr_info("module %s: using built-in implementation, skipping external module\n",
++			info->name);
++		goto free_copy;
++	}
++
+ 	/* Figure out module layout, and allocate all the memory. */
+ 	mod = layout_and_allocate(info, flags);
+ 	if (IS_ERR(mod)) {
