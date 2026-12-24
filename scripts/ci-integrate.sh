@@ -353,6 +353,9 @@ stage_ksu() {
     grep -q "^config $h\$" "$ksu_dir/kernel/Kconfig" \
       || warn "BakaSU/kernel/Kconfig 没有 $h (钩子方式的选择可能与预期不同)"
   done
+  # 管理器 Version 直接展示 KSU_VERSION_FULL; 该选项决定编译进内核的完整版本格式。
+  grep -q '^config KSU_FULL_NAME_FORMAT$' "$ksu_dir/kernel/Kconfig" \
+    || die "BakaSU/kernel/Kconfig 缺少 config KSU_FULL_NAME_FORMAT, 无法附加 @BakaSU 品牌后缀"
   ok "BakaSU 内建集成完成 (drivers/kernelsu -> $ksu_dir/kernel, CONFIG_KSU=y, $KSU_VERSION_NAME)"
 }
 
@@ -697,6 +700,11 @@ stage_defconfig() {
   # 由下面的 CONFIG_KSU_SUSFS=y 顶替它; 手写 choice 成员反而会留下互相矛盾的残留行。
   disable_config "$defconfig" 'CONFIG_KSU_MANUAL_HOOK'
   enable_config "$defconfig" 'CONFIG_KSU=y'
+  # BakaSU 管理器的主页版本信息直接显示内核传来的 KSU_VERSION_FULL，不会自动附加项目名。
+  # 上游 Kconfig 默认 "%TAG_NAME%-%COMMIT_SHA%" 只能得到 v1.0.0-7b2d0aae;
+  # kernel/Kbuild 将 %REPO_NAME% 固定展开为 BakaSU，显式拼接后管理器显示为
+  # v1.0.0-7b2d0aae@BakaSU，恢复带 @BakaSU 品牌后缀的完整显示。
+  set_config_value "$defconfig" 'CONFIG_KSU_FULL_NAME_FORMAT="%TAG_NAME%-%COMMIT_SHA%@%REPO_NAME%"'
   # BakaSU 的 kernel/Kbuild 在 CONFIG_KALLSYMS_ALL!=y 时会启用 tools/static_export_check.mk,
   # 要求 security/selinux/selinuxfs.c 等处的 static 符号已被导出 —— GKI 默认就带
   # CONFIG_KALLSYMS_ALL=y, 这里显式确保一次, 避免落到那条需要额外导出符号的分支上。
@@ -795,6 +803,7 @@ stage_defconfig() {
     echo "KSU_COMMIT_FULL=${KSU_COMMIT_FULL:-unknown}"
     echo "KSU_VERSION_NAME=${KSU_VERSION_NAME:-unknown}"
     echo "KSU_DRIVER_VERSION=$((30000 + ${KSU_COUNT:-0} + 700))"
+    echo "KSU_FULL_VERSION_FORMAT=%TAG_NAME%-%COMMIT_SHA%@%REPO_NAME%"
     echo "FUSEBPF=$([ "$ENABLE_FUSEBPF" = 1 ] && echo enabled || echo disabled)"
     echo "UNICODE_BYPASS=$([ "$ENABLE_UNICODE" = 1 ] && echo enabled || echo disabled)"
     echo "ADIOS=$([ "$ENABLE_ADIOS" = 1 ] && echo enabled || echo disabled)"

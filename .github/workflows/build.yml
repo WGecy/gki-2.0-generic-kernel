@@ -10,7 +10,7 @@
 #    6. 生成 defconfig 并校验配置项
 #    7. 编译 Image 并校验产物 (版本串 / KSU / SUSFS / ADIOS / fusebpf / LZ4KDS + SDDC)
 #    8. 用 third_party/AnyKernel3 打包成可直刷的 zip
-#    9. 上传 Image + AnyKernel3 zip + kernel.release + build-info.txt 作为 artifact
+#    9. 仅上传 AnyKernel3 可刷包本身作为 artifact (原始 zip 直传, 不再附加 Image/kernel.release/build-info 或套外层归档)
 #
 #  说明: 本工作流只编译 + 打包, 刻意不创建 Release、不构建 KernelSU 管理器。
 #        fusebpf / Unicode 绕过 / LZ4KDS 驱动均来自 third_party/, 在 ci-integrate.sh 里于编译前集成。
@@ -298,6 +298,9 @@ jobs:
                    CONFIG_CRYSTAL_HYBRIDSWAP_SDDC_ZMS_NATIVE=y; do
             grep -qx "$c" "$CONF" || { echo "::error::defconfig 缺少 $c"; exit 1; }
           done
+          # BakaSU 管理器的内核驱动版本直接展示 KSU_VERSION_FULL; 必须带 @BakaSU 品牌后缀。
+          grep -qxF 'CONFIG_KSU_FULL_NAME_FORMAT="%TAG_NAME%-%COMMIT_SHA%@%REPO_NAME%"' "$CONF" \
+            || { echo '::error::CONFIG_KSU_FULL_NAME_FORMAT 未设置为带 @BakaSU 的完整格式'; exit 1; }
           # LZ4KDS + SDDC: crystal_hybridswap 私有 zram 取代通用 zram, 与 zsmalloc 一起内建 (只打包 Image)
           # 通用 CONFIG_ZRAM 与私有驱动注册同一套 zram 字符设备/sysfs, 必须为 not set。
           grep -qx '# CONFIG_ZRAM is not set' "$CONF" \
@@ -436,6 +439,11 @@ jobs:
           grep -qF 'Work mode: Built-in' < <(strings out/vmlinux) \
             || { echo '::error::vmlinux 缺少 BakaSU Built-In 启动串 (KSU 未以 =y 内建)'; exit 1; }
           echo 'BakaSU: Built-In 启动串已就绪'
+          # BakaSU 管理器显示的完整版本串来自 KSU_VERSION_FULL: 例如 v1.0.0-7b2d0aae@BakaSU。
+          KSU_FULL_VERSION="$(strings out/vmlinux | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]{8}(-dirty)?@BakaSU$' | head -1 || true)"
+          [ -n "$KSU_FULL_VERSION" ] \
+            || { echo '::error::vmlinux 缺少带 @BakaSU 后缀的 BakaSU 完整驱动版本串'; exit 1; }
+          echo "BakaSU: 驱动完整版本串已就绪 ($KSU_FULL_VERSION)"
           nm out/vmlinux | grep -q 'adios' || { echo '::error::vmlinux 中找不到任何 ADIOS 符号'; exit 1; }
           # LZ4KDS + SDDC 必须内建进 vmlinux (=y):
           #   - crystal_hybridswap_signal_pressure 是驱动 EXPORT_SYMBOL_GPL 的公开入口;
@@ -505,14 +513,12 @@ jobs:
           ls -lh "$DIST/$ZIP_NAME"
           echo "AK3_ZIP=$DIST/$ZIP_NAME" >> "$GITHUB_ENV"
 
-      - name: 上传产物
+      - name: 仅上传 AnyKernel3 可刷包
         uses: actions/upload-artifact@v7
         with:
-          name: kernel-${{ inputs.kernel_version }}.${{ inputs.sub_level }}-${{ inputs.snapshot }}-${{ inputs.android_version }}
-          path: |
-            gki-kernel/dist/Image
-            gki-kernel/dist/*.zip
-            gki-kernel/dist/kernel.release
-            gki-kernel/dist/build-info.txt
+          # archive: false 表示原始单文件直传: 下载得到的 .zip 就是可刷入的 AnyKernel3 包本身,
+          # 不会再被 Actions 包成含 Image/kernel.release/build-info.txt 的套娃归档。
+          name: ${{ inputs.android_version }}-${{ inputs.kernel_version }}.${{ inputs.sub_level }}-${{ inputs.snapshot }}-AnyKernel3.zip
+          path: gki-kernel/dist/${{ inputs.android_version }}-${{ inputs.kernel_version }}.${{ inputs.sub_level }}-${{ inputs.snapshot }}-AnyKernel3.zip
+          archive: false
           if-no-files-found: error
-          compression-level: 6
