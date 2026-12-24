@@ -1,8 +1,8 @@
-From 33f6eb86fcc45ede82ba113582e42d0695f4826f Mon Sep 17 00:00:00 2001
+From b2f06270a1c918044c3f5ef44bc310cc0677f56d Mon Sep 17 00:00:00 2001
 From: Qingshuang Fu <fuqingshuang@kylinos.cn>
 Date: Wed, 8 Jul 2026 18:08:46 +0800
-Subject: [PATCH 58/83] irqchip/renesas-irqc: Fix generic interrupt chip leak
- on remove
+Subject: [PATCH 5/7] irqchip/renesas-irqc: Fix generic interrupt chip leak on
+ remove
 
 [ Upstream commit 616dd89d81ad9a3cf1cfff4088a4c43e4e00d6ba ]
 
@@ -34,7 +34,7 @@ Signed-off-by: Sasha Levin <sashal@kernel.org>
  1 file changed, 1 insertion(+)
 
 diff --git a/drivers/irqchip/irq-renesas-irqc.c b/drivers/irqchip/irq-renesas-irqc.c
-index 49b446b396f98..b7913a224a74f 100644
+index 49b446b39..b7913a224 100644
 --- a/drivers/irqchip/irq-renesas-irqc.c
 +++ b/drivers/irqchip/irq-renesas-irqc.c
 @@ -176,6 +176,7 @@ static int irqc_probe(struct platform_device *pdev)
@@ -45,3 +45,6 @@ index 49b446b396f98..b7913a224a74f 100644
  	ret = irq_alloc_domain_generic_chips(p->irq_domain, p->number_of_irqs,
  					     1, "irqc", handle_level_irq,
  					     0, 0, IRQ_GC_INIT_NESTED_LOCK);
+-- 
+2.55.0.windows.5
+

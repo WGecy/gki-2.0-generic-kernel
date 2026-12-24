@@ -1,4 +1,4 @@
-# GKI_ROOT GKI 6.6.158 构建环境
+# GKI_ROOT GKI 6.6.165 构建环境
 #   clang/lld : 系统 LLVM 19（clang 19 + lld 19）；lld 解包于 $GKI_ROOT/tools/lld19
 #   bison/flex/m4/pkg-config : 本地解包的 Debian 包（无 root）
 #   pahole/lz4              : 官方 kernel/prebuilts/build-tools

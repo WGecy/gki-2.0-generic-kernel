@@ -4,7 +4,7 @@
 #  流程:
 #    1. 准备环境 (磁盘清理 + 编译依赖)
 #    2. 拉取 ACK 基线 (android15-6.6 @ baseline_commit)
-#    3. git am patches/*.patch 打上 84 个 GKI 定制补丁
+#    3. git am patches/*.patch 打上 7 个 GKI 定制补丁
 #    4. 准备 clang-19 / lld-19 / llvm-19 + AOSP build-tools (pahole 等)
 #    5. scripts/ci-integrate.sh 集成 BakaSU(Built-In 内建 CONFIG_KSU=y) + fusebpf + SUSFS + ADIOS + Unicode + LZ4KDS + SDDC
 #    6. 生成 defconfig 并校验配置项

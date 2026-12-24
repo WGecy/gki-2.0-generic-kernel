@@ -1,7 +1,7 @@
-From ae39f74726f3a2abd6899d38eaac2711cdaa25be Mon Sep 17 00:00:00 2001
+From 22f9b3ff334c4e8dc8c8a7d4cfab6efa716b531e Mon Sep 17 00:00:00 2001
 From: Zhang Tianci <zhangtianci.1997@bytedance.com>
 Date: Mon, 18 Nov 2024 18:16:00 +0800
-Subject: [PATCH 08/83] fuse: check attributes staleness on fuse_iget()
+Subject: [PATCH 3/7] fuse: check attributes staleness on fuse_iget()
 
 [ Upstream commit 69eb56f69efb866c791cc87fd7bf62adf2ffcbb3 ]
 
@@ -61,10 +61,10 @@ Signed-off-by: Sasha Levin <sashal@kernel.org>
  4 files changed, 72 insertions(+), 26 deletions(-)
 
 diff --git a/fs/fuse/dir.c b/fs/fuse/dir.c
-index 9f69b5e1b619c..c7fa67ca16dd9 100644
+index c7827513c..804cfbae4 100644
 --- a/fs/fuse/dir.c
 +++ b/fs/fuse/dir.c
-@@ -500,7 +500,7 @@ int fuse_lookup_name(struct super_block *sb, u64 nodeid, const struct qstr *name
+@@ -497,7 +497,7 @@ int fuse_lookup_name(struct super_block *sb, u64 nodeid, const struct qstr *name
  	FUSE_ARGS(args);
  	struct fuse_entry_bpf bpf_arg = {0};
  	struct fuse_forget_link *forget;
@@ -73,7 +73,7 @@ index 9f69b5e1b619c..c7fa67ca16dd9 100644
  	int err;
  
  	*inode = NULL;
-@@ -514,6 +514,7 @@ int fuse_lookup_name(struct super_block *sb, u64 nodeid, const struct qstr *name
+@@ -511,6 +511,7 @@ int fuse_lookup_name(struct super_block *sb, u64 nodeid, const struct qstr *name
  		goto out;
  
  	attr_version = fuse_get_attr_version(fm->fc);
@@ -81,7 +81,7 @@ index 9f69b5e1b619c..c7fa67ca16dd9 100644
  
  	fuse_lookup_init(fm->fc, &args, nodeid, name, outarg, &bpf_arg.out);
  	err = fuse_simple_request(fm, &args);
-@@ -572,8 +573,8 @@ int fuse_lookup_name(struct super_block *sb, u64 nodeid, const struct qstr *name
+@@ -569,8 +570,8 @@ int fuse_lookup_name(struct super_block *sb, u64 nodeid, const struct qstr *name
  
  		*inode = fuse_iget(sb, outarg->nodeid, outarg->generation,
  				&outarg->attr, ATTR_TIMEOUT(outarg),
@@ -92,7 +92,7 @@ index 9f69b5e1b619c..c7fa67ca16dd9 100644
  	}
  
  	err = -ENOMEM;
-@@ -890,7 +891,7 @@ static int fuse_create_open(struct inode *dir, struct dentry *entry,
+@@ -886,7 +887,7 @@ static int fuse_create_open(struct inode *dir, struct dentry *entry,
  	ff->open_flags = outopen.open_flags;
  	fuse_passthrough_setup(fc, ff, &outopen);
  	inode = fuse_iget(dir->i_sb, outentry.nodeid, outentry.generation,
@@ -101,7 +101,7 @@ index 9f69b5e1b619c..c7fa67ca16dd9 100644
  	if (!inode) {
  		flags &= ~(O_CREAT | O_EXCL | O_TRUNC);
  		fuse_sync_release(NULL, ff, flags);
-@@ -1018,7 +1019,7 @@ static int create_new_entry(struct fuse_mount *fm, struct fuse_args *args,
+@@ -1014,7 +1015,7 @@ static int create_new_entry(struct fuse_mount *fm, struct fuse_args *args,
  		goto out_put_forget_req;
  
  	inode = fuse_iget(dir->i_sb, outarg.nodeid, outarg.generation,
@@ -110,7 +110,7 @@ index 9f69b5e1b619c..c7fa67ca16dd9 100644
  	if (!inode) {
  		fuse_queue_forget(fm->fc, forget, outarg.nodeid, 1);
  		return -ENOMEM;
-@@ -2290,7 +2291,7 @@ int fuse_do_setattr(struct dentry *dentry, struct iattr *attr,
+@@ -2284,7 +2285,7 @@ int fuse_do_setattr(struct dentry *dentry, struct iattr *attr,
  
  	fuse_change_attributes_common(inode, &outarg.attr, NULL,
  				      ATTR_TIMEOUT(&outarg),
@@ -120,10 +120,10 @@ index 9f69b5e1b619c..c7fa67ca16dd9 100644
  	/* see the comment in fuse_change_attributes() */
  	if (!is_wb || is_truncate)
 diff --git a/fs/fuse/fuse_i.h b/fs/fuse/fuse_i.h
-index 0a40ff5165278..866a09071934c 100644
+index a3f9441d4..09116c408 100644
 --- a/fs/fuse/fuse_i.h
 +++ b/fs/fuse/fuse_i.h
-@@ -950,6 +950,9 @@ struct fuse_conn {
+@@ -951,6 +951,9 @@ struct fuse_conn {
  	/** Version counter for attribute changes */
  	atomic64_t attr_version;
  
@@ -133,7 +133,7 @@ index 0a40ff5165278..866a09071934c 100644
  	/** Called on final put */
  	void (*release)(struct fuse_conn *);
  
-@@ -1045,6 +1048,11 @@ static inline u64 fuse_get_attr_version(struct fuse_conn *fc)
+@@ -1046,6 +1049,11 @@ static inline u64 fuse_get_attr_version(struct fuse_conn *fc)
  	return atomic64_read(&fc->attr_version);
  }
  
@@ -145,7 +145,7 @@ index 0a40ff5165278..866a09071934c 100644
  static inline bool fuse_stale_inode(const struct inode *inode, int generation,
  				    struct fuse_attr *attr)
  {
-@@ -1107,7 +1115,8 @@ struct inode *fuse_iget_backing(struct super_block *sb,
+@@ -1108,7 +1116,8 @@ struct inode *fuse_iget_backing(struct super_block *sb,
  				struct inode *backing_inode);
  struct inode *fuse_iget(struct super_block *sb, u64 nodeid,
  			int generation, struct fuse_attr *attr,
@@ -155,7 +155,7 @@ index 0a40ff5165278..866a09071934c 100644
  
  int fuse_lookup_name(struct super_block *sb, u64 nodeid, const struct qstr *name,
  		     struct fuse_entry_out *outarg,
-@@ -1206,7 +1215,8 @@ void fuse_change_attributes(struct inode *inode, struct fuse_attr *attr,
+@@ -1207,7 +1216,8 @@ void fuse_change_attributes(struct inode *inode, struct fuse_attr *attr,
  
  void fuse_change_attributes_common(struct inode *inode, struct fuse_attr *attr,
  				   struct fuse_statx *sx,
@@ -166,7 +166,7 @@ index 0a40ff5165278..866a09071934c 100644
  u32 fuse_get_cache_mask(struct inode *inode);
  
 diff --git a/fs/fuse/inode.c b/fs/fuse/inode.c
-index e13a52267235d..65405f3f26dd3 100644
+index 6e39fd881..a6fd94878 100644
 --- a/fs/fuse/inode.c
 +++ b/fs/fuse/inode.c
 @@ -168,6 +168,14 @@ static void fuse_evict_inode(struct inode *inode)
@@ -300,11 +300,11 @@ index e13a52267235d..65405f3f26dd3 100644
 -	root = fuse_iget(sb, parent_fi->nodeid, 0, &root_attr, 0, 0);
 +	root = fuse_iget(sb, parent_fi->nodeid, 0, &root_attr, 0, 0,
 +			 fuse_get_evict_ctr(fm->fc));
+ 	if (!root)
+ 		return -ENOMEM;
  	/*
- 	 * This inode is just a duplicate, so it is not looked up and
- 	 * its nlookup should not be incremented.  fuse_iget() does
 diff --git a/fs/fuse/readdir.c b/fs/fuse/readdir.c
-index 434ce8dbfb8d8..44d676fba6431 100644
+index 7ab5f0203..14b51a2b4 100644
 --- a/fs/fuse/readdir.c
 +++ b/fs/fuse/readdir.c
 @@ -155,7 +155,7 @@ static int parse_dirfile(char *buf, size_t nbytes, struct file *file,
@@ -316,16 +316,16 @@ index 434ce8dbfb8d8..44d676fba6431 100644
  {
  	struct fuse_entry_out *o = &direntplus->entry_out;
  	struct fuse_dirent *dirent = &direntplus->dirent;
-@@ -239,7 +239,7 @@ static int fuse_direntplus_link(struct file *file,
+@@ -241,7 +241,7 @@ static int fuse_direntplus_link(struct file *file,
  	} else {
  		inode = fuse_iget(dir->i_sb, o->nodeid, o->generation,
  				  &o->attr, ATTR_TIMEOUT(o),
 -				  attr_version);
 +				  attr_version, evict_ctr);
- 		if (!inode)
- 			inode = ERR_PTR(-ENOMEM);
- 
-@@ -290,7 +290,8 @@ static void fuse_force_forget(struct file *file, u64 nodeid)
+ 		if (!inode) {
+ 			d_lookup_done(dentry);
+ 			dput(dentry);
+@@ -296,7 +296,8 @@ static void fuse_force_forget(struct file *file, u64 nodeid)
  }
  
  static int parse_dirplusfile(char *buf, size_t nbytes, struct file *file,
@@ -335,7 +335,7 @@ index 434ce8dbfb8d8..44d676fba6431 100644
  {
  	struct fuse_direntplus *direntplus;
  	struct fuse_dirent *dirent;
-@@ -325,7 +326,7 @@ static int parse_dirplusfile(char *buf, size_t nbytes, struct file *file,
+@@ -331,7 +332,7 @@ static int parse_dirplusfile(char *buf, size_t nbytes, struct file *file,
  		buf += reclen;
  		nbytes -= reclen;
  
@@ -344,7 +344,7 @@ index 434ce8dbfb8d8..44d676fba6431 100644
  		if (ret)
  			fuse_force_forget(file, direntplus->entry_out.nodeid);
  	}
-@@ -343,7 +344,7 @@ static int fuse_readdir_uncached(struct file *file, struct dir_context *ctx)
+@@ -349,7 +350,7 @@ static int fuse_readdir_uncached(struct file *file, struct dir_context *ctx)
  	struct fuse_io_args ia = {};
  	struct fuse_args_pages *ap = &ia.ap;
  	struct fuse_folio_desc desc = { .length = PAGE_SIZE };
@@ -353,7 +353,7 @@ index 434ce8dbfb8d8..44d676fba6431 100644
  	bool locked;
  
  	folio = folio_alloc(GFP_KERNEL, 0);
-@@ -358,6 +359,7 @@ static int fuse_readdir_uncached(struct file *file, struct dir_context *ctx)
+@@ -364,6 +365,7 @@ static int fuse_readdir_uncached(struct file *file, struct dir_context *ctx)
  	ap->folio_descs = &desc;
  	if (plus) {
  		attr_version = fuse_get_attr_version(fm->fc);
@@ -361,7 +361,7 @@ index 434ce8dbfb8d8..44d676fba6431 100644
  		fuse_read_args_fill(&ia, file, ctx->pos, PAGE_SIZE,
  				    FUSE_READDIRPLUS);
  	} else {
-@@ -375,7 +377,8 @@ static int fuse_readdir_uncached(struct file *file, struct dir_context *ctx)
+@@ -381,7 +383,8 @@ static int fuse_readdir_uncached(struct file *file, struct dir_context *ctx)
  				fuse_readdir_cache_end(file, ctx->pos);
  		} else if (plus) {
  			res = parse_dirplusfile(folio_address(folio), res,
@@ -371,3 +371,6 @@ index 434ce8dbfb8d8..44d676fba6431 100644
  		} else {
  			res = parse_dirfile(folio_address(folio), res, file,
  					    ctx);
+-- 
+2.55.0.windows.5
+

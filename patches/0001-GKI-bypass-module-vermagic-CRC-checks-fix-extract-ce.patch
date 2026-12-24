@@ -1,15 +1,15 @@
-From 758adb4c1d9abee6ff59c5e51f26bbe85241c079 Mon Sep 17 00:00:00 2001
+From 57c8d6ed4907acbf89c2c0b32157c347f2d3b95a Mon Sep 17 00:00:00 2001
 From: gki <gki@localhost>
 Date: Sun, 20 Sep 2026 18:55:03 +0800
-Subject: [PATCH 01/83] GKI: bypass module vermagic+CRC checks; fix
- extract-cert OpenSSL3 build
+Subject: [PATCH 1/7] GKI: bypass module vermagic+CRC checks; fix extract-cert
+ OpenSSL3 build
 
 ---
  kernel/module/version.c | 11 ++++++-----
  1 file changed, 6 insertions(+), 5 deletions(-)
 
 diff --git a/kernel/module/version.c b/kernel/module/version.c
-index 53f43ac5a73e9..2688d14aa01ff 100644
+index 53f43ac5a..ae8178f8a 100644
 --- a/kernel/module/version.c
 +++ b/kernel/module/version.c
 @@ -20,6 +20,9 @@ int check_version(const struct load_info *info,
@@ -37,3 +37,6 @@ index 53f43ac5a73e9..2688d14aa01ff 100644
  }
  
  /*
+-- 
+2.55.0.windows.5
+

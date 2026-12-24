@@ -1,6 +1,6 @@
 # LZ4KDS + SDDC 内建 zram
 
-本目录将 [COMICFLY/COMICFLY-zram-lz4kds](https://github.com/COMICFLY/COMICFLY-zram-lz4kds)（提交 `ce913f7`）的 Linux 6.1 `crystal_hybridswap` 驱动迁移到 Android 15 GKI 6.6.158，取代旧版 `crypto/lz4kd` 方案。
+本目录将 [COMICFLY/COMICFLY-zram-lz4kds](https://github.com/COMICFLY/COMICFLY-zram-lz4kds)（提交 `ce913f7`）的 Linux 6.1 `crystal_hybridswap` 驱动迁移到 Android 15 GKI（当前基线 6.6.165），取代旧版 `crypto/lz4kd` 方案。
 
 - 上游源码遵循 GPL-2.0，Huawei LZ4KD 版权/许可声明随源码保留；[`UPSTREAM-README.md`](UPSTREAM-README.md) 与 [`LICENSE`](LICENSE) 为上游原文。
 - 相对上游，本目录包含 6.6 适配及下述本地审计加固，不再是上游原样副本。
@@ -34,7 +34,7 @@
 - **加固前历史记录**：`890de12` 曾通过完整编译与 QEMU aarch64 冒烟，QEMU 观察到 `REF/ALIAS/DELTA` 读回一致；该记录不代表加固后或真机稳定性。
 - **加固后 CI**：`d1fbe7e` 在 GitHub Actions [run 51333190627](https://github.com/WGecy/gki-2.0-generic-kernel/actions/runs/51333190627) 通过 clang-19 完整 Image 构建、配置/符号断言、AnyKernel3 打包；宿主回归 `ordinary_roundtrips=1231 delta_roundtrips=400 failures=0`。
 - **宿主回归**：`bash scripts/test-lz4kd-host.sh` 用宿主 GCC 编译实际标量编解码源码，覆盖周期重复页与 delta；仅验证纯 codec，不验证内核并发/内存管理。
-- **实机只读检查**：Redmi miro 运行加固后 `6.6.158-android15-8-Elysia-V2-4k`，`[lz4kds]`、SDDC DELTA 命中、zram swap 和模块替代日志正常；加固后的 QEMU、ZMS 写回、断电及长时间压力仍待验证。
+- **此前 6.6.158 的实机只读检查**：Redmi miro 运行加固后 `6.6.158-android15-8-Elysia-V2-4k`，`[lz4kds]`、SDDC DELTA 命中、zram swap 和模块替代日志正常；加固后的 QEMU、ZMS 写回、断电及长时间压力仍待验证。
 - 现场可读：`/sys/block/zram0/comp_algorithm`、`/sys/block/zram0/mm_stat`、`/sys/block/zram0/sddc_stat`；root 查看真实版本用 `/proc/version` 或 dmesg。
 
 ## 更新上游

@@ -1,7 +1,7 @@
-From 2b33032ea189513560fab27e3245fd85f75dbaef Mon Sep 17 00:00:00 2001
+From 889341ac4499585eff2879c39deb5468923dd265 Mon Sep 17 00:00:00 2001
 From: Miklos Szeredi <mszeredi@redhat.com>
 Date: Thu, 28 May 2026 10:58:24 +0200
-Subject: [PATCH 18/83] virtiofs: fix UAF on submount umount
+Subject: [PATCH 4/7] virtiofs: fix UAF on submount umount
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -33,7 +33,7 @@ Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
  1 file changed, 8 insertions(+), 1 deletion(-)
 
 diff --git a/fs/fuse/file.c b/fs/fuse/file.c
-index 359ab3553ef4d..472530ab34648 100644
+index 9d60c9708..8ed0e6b50 100644
 --- a/fs/fuse/file.c
 +++ b/fs/fuse/file.c
 @@ -358,8 +358,15 @@ void fuse_file_release(struct inode *inode, struct fuse_file *ff,
@@ -53,3 +53,6 @@ index 359ab3553ef4d..472530ab34648 100644
  }
  
  void fuse_release_common(struct file *file, bool isdir)
+-- 
+2.55.0.windows.5
+

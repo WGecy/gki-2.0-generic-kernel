@@ -1,8 +1,8 @@
 diff --git a/fs/fuse/backing.c b/fs/fuse/backing.c
-index 21fb9cdd20aa3..2c93713ae3a00 100644
+index 3e8010dab..70b0386ae 100644
 --- a/fs/fuse/backing.c
 +++ b/fs/fuse/backing.c
-@@ -1187,6 +1187,153 @@ int fuse_lookup_backing(struct fuse_bpf_args *fa, struct inode *dir,
+@@ -1188,6 +1188,153 @@ int fuse_lookup_backing(struct fuse_bpf_args *fa, struct inode *dir,
  	return err;
  }
  
@@ -157,12 +157,12 @@ index 21fb9cdd20aa3..2c93713ae3a00 100644
  			struct path *backing_path)
  {
 diff --git a/fs/fuse/dir.c b/fs/fuse/dir.c
-index 333fe335808ba..024f44179948f 100644
+index 804cfbae4..b285b6577 100644
 --- a/fs/fuse/dir.c
 +++ b/fs/fuse/dir.c
-@@ -236,21 +236,56 @@ static int fuse_dentry_revalidate(struct dentry *entry, unsigned int flags)
- 	struct fuse_mount *fm;
+@@ -232,21 +232,56 @@ static int fuse_dentry_revalidate(struct dentry *entry, unsigned int flags)
  	struct fuse_inode *fi;
+ 	struct fuse_entry_bpf bpf_arg = {0};
  	int ret;
 +#ifdef CONFIG_FUSE_BPF
 +	struct inode *parent_inode;
@@ -223,7 +223,7 @@ index 333fe335808ba..024f44179948f 100644
  	}
  #endif
  	if (time_before64(fuse_dentry_time(entry), get_jiffies_64()) ||
-@@ -273,9 +308,6 @@ static int fuse_dentry_revalidate(struct dentry *entry, unsigned int flags)
+@@ -268,9 +303,6 @@ static int fuse_dentry_revalidate(struct dentry *entry, unsigned int flags)
  		parent = dget_parent(entry);
  
  #ifdef CONFIG_FUSE_BPF
@@ -234,10 +234,10 @@ index 333fe335808ba..024f44179948f 100644
  			dput(parent);
  			ret = 1;
 diff --git a/fs/fuse/fuse_i.h b/fs/fuse/fuse_i.h
-index baab5b6aebf8b..905ba03a722f1 100644
+index 09116c408..07a512ee8 100644
 --- a/fs/fuse/fuse_i.h
 +++ b/fs/fuse/fuse_i.h
-@@ -1738,6 +1738,12 @@ struct fuse_lookup_io {
+@@ -1766,6 +1766,12 @@ struct fuse_lookup_io {
  	struct fuse_entry_bpf feb;
  };
  
@@ -247,10 +247,10 @@ index baab5b6aebf8b..905ba03a722f1 100644
 +	struct path backing_path;
 +};
 +
- int fuse_handle_backing(struct fuse_entry_bpf *feb, struct inode **backing_inode,
- 			struct path *backing_path);
- int fuse_handle_bpf_prog(struct fuse_entry_bpf *feb, struct inode *parent,
-@@ -1749,6 +1755,13 @@ int fuse_lookup_backing(struct fuse_bpf_args *fa, struct inode *dir,
+ static inline void fuse_entry_bpf_put(struct fuse_entry_bpf *feb)
+ {
+ 	if (!IS_ERR_OR_NULL(feb->backing_file)) {
+@@ -1789,6 +1795,13 @@ int fuse_lookup_backing(struct fuse_bpf_args *fa, struct inode *dir,
  			  struct dentry *entry, unsigned int flags);
  struct dentry *fuse_lookup_finalize(struct fuse_bpf_args *fa, struct inode *dir,
  			   struct dentry *entry, unsigned int flags);
@@ -265,10 +265,10 @@ index baab5b6aebf8b..905ba03a722f1 100644
  
  int fuse_canonical_path_initialize(struct fuse_bpf_args *fa,
 diff --git a/tools/testing/selftests/filesystems/fuse/fuse_test.c b/tools/testing/selftests/filesystems/fuse/fuse_test.c
-index 06305ea9f6b16..de31b1ade669c 100644
+index 359ae9e88..fa8d466f6 100644
 --- a/tools/testing/selftests/filesystems/fuse/fuse_test.c
 +++ b/tools/testing/selftests/filesystems/fuse/fuse_test.c
-@@ -2009,6 +2009,72 @@ static int bpf_test_lookup_postfilter(const char *mount_dir)
+@@ -2029,6 +2029,72 @@ static int bpf_test_lookup_postfilter(const char *mount_dir)
  	return result;
  }
  
@@ -341,7 +341,7 @@ index 06305ea9f6b16..de31b1ade669c 100644
  /**
   * Test that a file made via create_and_open correctly gets the bpf assigned
   * from the negative lookup
-@@ -2338,6 +2404,7 @@ int main(int argc, char *argv[])
+@@ -2358,6 +2424,7 @@ int main(int argc, char *argv[])
  		MAKE_TEST(bpf_test_no_readdirplus_without_nodeid),
  		MAKE_TEST(bpf_test_revalidate_handle_backing_fd),
  		MAKE_TEST(bpf_test_lookup_postfilter),
@@ -350,7 +350,7 @@ index 06305ea9f6b16..de31b1ade669c 100644
  		MAKE_TEST(bpf_test_create_and_remove_bpf),
  		MAKE_TEST(bpf_test_mkdir_and_remove_bpf),
 diff --git a/tools/testing/selftests/filesystems/fuse/test_bpf.c b/tools/testing/selftests/filesystems/fuse/test_bpf.c
-index a014b915c059b..6985c0c71c12c 100644
+index be5f59ad8..1796005dd 100644
 --- a/tools/testing/selftests/filesystems/fuse/test_bpf.c
 +++ b/tools/testing/selftests/filesystems/fuse/test_bpf.c
 @@ -3,6 +3,13 @@
@@ -367,7 +367,7 @@ index a014b915c059b..6985c0c71c12c 100644
  SEC("test_readdir_redact")
  /* return FUSE_BPF_BACKING to use backing fs, 0 to pass to usermode */
  int readdir_test(struct fuse_bpf_args *fa)
-@@ -445,7 +452,8 @@ int error_test(struct fuse_bpf_args *fa)
+@@ -634,7 +641,8 @@ int error_test(struct fuse_bpf_args *fa)
  	}
  	case FUSE_MKDIR | FUSE_POSTFILTER: {
  		bpf_printk("mkdir postfilter");
@@ -377,7 +377,7 @@ index a014b915c059b..6985c0c71c12c 100644
  			return -EPERM;
  
  		return 0;
-@@ -506,6 +514,27 @@ int lookuppostfilter_test(struct fuse_bpf_args *fa)
+@@ -695,6 +703,27 @@ int lookuppostfilter_test(struct fuse_bpf_args *fa)
  	}
  }
  

@@ -1,8 +1,8 @@
-From 0814a922403a7c6ab01a14482ed66565c6b8b9c6 Mon Sep 17 00:00:00 2001
+From a508d8cd20518ab469cba8e43a3ea5f7ac3ac234 Mon Sep 17 00:00:00 2001
 From: gki <gki@localhost>
 Date: Tue, 22 Sep 2026 00:47:37 +0800
-Subject: [PATCH 83/83] arm64: gki_defconfig: align monolithic image with
- Haruhi config
+Subject: [PATCH 6/7] arm64: gki_defconfig: align monolithic image with Haruhi
+ config
 
 D class (ours=m -> Haruhi=y): 81 symbols set to =y (80 effective;
 ZSMALLOC stays m, selected by ZRAM=m, hidden when ZSWAP=n).
@@ -21,7 +21,7 @@ PCIEASPM_DEFAULT all off.
  1 file changed, 99 insertions(+), 49 deletions(-)
 
 diff --git a/arch/arm64/configs/gki_defconfig b/arch/arm64/configs/gki_defconfig
-index 86b9ef87fd9fc..99eebeb820481 100644
+index ad01716fd..7d301b5b5 100644
 --- a/arch/arm64/configs/gki_defconfig
 +++ b/arch/arm64/configs/gki_defconfig
 @@ -24,7 +24,7 @@ CONFIG_RCU_LAZY=y
@@ -167,7 +167,7 @@ index 86b9ef87fd9fc..99eebeb820481 100644
  # CONFIG_WWAN_DEBUGFS is not set
  CONFIG_INPUT_EVDEV=y
  CONFIG_INPUT_KUNIT_TEST=m
-@@ -432,9 +432,9 @@ CONFIG_SERIAL_SPRD_CONSOLE=y
+@@ -434,9 +434,9 @@ CONFIG_SERIAL_SPRD_CONSOLE=y
  CONFIG_NULL_TTY=y
  CONFIG_HVC_DCC=y
  CONFIG_SERIAL_DEV_BUS=y
@@ -179,7 +179,7 @@ index 86b9ef87fd9fc..99eebeb820481 100644
  # CONFIG_DEVMEM is not set
  # CONFIG_DEVPORT is not set
  # CONFIG_I2C_COMPAT is not set
-@@ -444,7 +444,7 @@ CONFIG_SPI=y
+@@ -446,7 +446,7 @@ CONFIG_SPI=y
  CONFIG_SPI_MEM=y
  CONFIG_SPI_SLAVE=y
  # CONFIG_SPMI_MSM_PMIC_ARB is not set
@@ -188,7 +188,7 @@ index 86b9ef87fd9fc..99eebeb820481 100644
  # CONFIG_PINCTRL_SUN8I_H3_R is not set
  # CONFIG_PINCTRL_SUN50I_A64 is not set
  # CONFIG_PINCTRL_SUN50I_A64_R is not set
-@@ -532,18 +532,18 @@ CONFIG_HID_KUNIT_TEST=m
+@@ -534,18 +534,18 @@ CONFIG_HID_KUNIT_TEST=m
  CONFIG_USB_HIDDEV=y
  CONFIG_USB_ANNOUNCE_NEW_DEVICES=y
  CONFIG_USB_OTG=y
@@ -212,7 +212,7 @@ index 86b9ef87fd9fc..99eebeb820481 100644
  CONFIG_USB_GADGET=y
  CONFIG_USB_CONFIGFS=y
  CONFIG_ANDROID_USB_CONFIGFS_UEVENT=y
-@@ -594,13 +594,13 @@ CONFIG_DMABUF_HEAPS_DEFERRED_FREE=y
+@@ -596,13 +596,13 @@ CONFIG_DMABUF_HEAPS_DEFERRED_FREE=y
  CONFIG_DMABUF_HEAPS_PAGE_POOL=y
  CONFIG_UIO=y
  CONFIG_VIRT_DRIVERS=y
@@ -229,7 +229,7 @@ index 86b9ef87fd9fc..99eebeb820481 100644
  CONFIG_VHOST_VSOCK=y
  CONFIG_STAGING=y
  CONFIG_ASHMEM=y
-@@ -793,3 +793,53 @@ CONFIG_KUNIT_TEST=m
+@@ -796,3 +796,53 @@ CONFIG_KUNIT_TEST=m
  CONFIG_KUNIT_EXAMPLE_TEST=m
  # CONFIG_KUNIT_DEFAULT_ENABLED is not set
  # CONFIG_RUNTIME_TESTING_MENU is not set
@@ -283,3 +283,6 @@ index 86b9ef87fd9fc..99eebeb820481 100644
 +CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y
 +# CONFIG_LTO_NONE is not set
 +# CONFIG_PCIEASPM_DEFAULT is not set
+-- 
+2.55.0.windows.5
+
