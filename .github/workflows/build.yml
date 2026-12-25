@@ -460,13 +460,23 @@ jobs:
           echo "BakaSU: 驱动完整版本串已就绪 ($KSU_FULL_VERSION)"
           nm out/vmlinux | grep -q 'adios' || { echo '::error::vmlinux 中找不到任何 ADIOS 符号'; exit 1; }
           # 网络增强: 编译进 Image 的子系统必须实际链接入 vmlinux；配置项存在不等于源码被编入。
-          nm out/vmlinux | grep -qE ' [tT] bbr3_main$' \
-            || { echo '::error::vmlinux 缺少 bbr3_main，BBRv3 未内建或补丁未完整编译'; exit 1; }
-          nm out/vmlinux | grep -qE ' [tT] cake_qdisc_ops$' \
-            || { echo '::error::vmlinux 缺少 cake_qdisc_ops，CAKE qdisc 未内建'; exit 1; }
-          nm out/vmlinux | grep -qE ' [tT] act_connmark_ops$' \
-            || { echo '::error::vmlinux 缺少 act_connmark_ops，tc connmark action 未内建'; exit 1; }
-          echo '网络增强: BBRv3 (bbr3_main) / CAKE / connmark 已链接进 vmlinux'
+          # 注意 nm 的类型字母: bbr3_main 是函数 (t/T)；cake_qdisc_ops / act_connmark_ops 是数据对象 (d/D/r/R)，
+          # 不能只匹配 t/T。ThinLTO 还可能把 file-static 符号重命名为 name.llvm.<hash>，因此允许该后缀。
+          nm out/vmlinux > out/vmlinux.nm
+          require_nm_symbol() {
+            local symbol_re="$1" label="$2"
+            if ! grep -qE "$symbol_re" out/vmlinux.nm; then
+              echo "::error::vmlinux 缺少 $label"
+              echo "::group::nm 匹配诊断: $label"
+              grep -E "$symbol_re" out/vmlinux.nm | head -n 10 || true
+              echo '::endgroup::'
+              return 1
+            fi
+          }
+          require_nm_symbol ' [tT] bbr3_main(\.[[:alnum:]_.]+)?$' 'bbr3_main，BBRv3 未内建或补丁未完整编译'
+          require_nm_symbol ' [dDrR] cake_qdisc_ops(\.[[:alnum:]_.]+)?$' 'cake_qdisc_ops，CAKE qdisc 未内建'
+          require_nm_symbol ' [dDrR] act_connmark_ops(\.[[:alnum:]_.]+)?$' 'act_connmark_ops，tc connmark action 未内建'
+          echo '网络增强: BBRv3 (bbr3_main) / CAKE (cake_qdisc_ops) / connmark (act_connmark_ops) 已链接进 vmlinux'
           # LZ4KDS + SDDC 必须内建进 vmlinux (=y):
           #   - crystal_hybridswap_signal_pressure 是驱动 EXPORT_SYMBOL_GPL 的公开入口;
           #   - SDDC 管理器 + LZ4KD delta 编解码函数来自私有 zram.o, 确认整条数据通路已链接;
