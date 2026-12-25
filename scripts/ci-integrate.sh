@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-#  GKI 2.0 内核集成脚本 —— BakaSU + fusebpf + SUSFS + ADIOS + Unicode 绕过 + LZ4KDS + SDDC + BBRv3/IPSet/Qdisc
+#  GKI 2.0 内核集成脚本 —— BakaSU + fusebpf + SUSFS + ADIOS + Unicode 绕过 + LZ4KDS + SDDC + BBRv3/Qdisc
 # ----------------------------------------------------------------------------
 #  在 "$GKI_ROOT/common" (ACK 基线 + patches/*.patch 已 git am 到位的内核树) 之上:
 #    1. 集成 BakaSU (KernelSU, Built-In 内建 CONFIG_KSU=y): drivers/kernelsu 符号链接 + Makefile/Kconfig
@@ -14,7 +14,7 @@
 #       私有 zcomp 后端提供 LZ4KD 普通/delta 编解码, SDDC 做 REF/ALIAS/DELTA 跨页相似性去重)
 #       并给 kernel/module/main.c 打内建模块静默替代补丁 (厂商 zram.ko/zsmalloc.ko 加载返回成功但不加载)
 #    7. 移植网络增强: 应用按 ACK 6.6.165 重基线的 BBRv3 backport (third_party/networking/bbrv3)，
-#       并写入 IPSet、Qdisc(CAKE/connmark/TTL/HopLimit) 配置。只编译内核能力，不创建防火墙或挂载 Qdisc
+#       并写入 Qdisc(CAKE/connmark/TTL/HopLimit) 配置。只编译内核能力，不自动挂载 Qdisc 或改变运行时策略
 #    8. 写入 KSU / SUSFS / ADIOS / Unicode / LZ4KDS / 网络增强 的 defconfig 配置项 (fusebpf 无配置项, 无条件生效);
 #       LZ4KDS 启用时关闭通用 zram, 内建 crystal_hybridswap + zsmalloc, 只编译 Image 默认算法 lz4kds 也能生效
 #  同一开关组合可重跑: 会更新 KernelSU/SUSFS 源码并跳过已应用补丁。
@@ -55,9 +55,6 @@
 #    --no-lz4kd            兼容旧参数名, 等同 --no-lz4kds
 #    --no-bbrv3            跳过 BBRv3 补丁及 TCP_CONG_BBR3 配置 (第三方实验性 backport, 默认启用)
 #    --no-bbrv3-default    仅编入 BBRv3 但不改默认拥塞控制 (默认设为 bbr3; 可与 --no-bbrv3 同用)
-#    --no-ipset            跳过 IPSet 核心/类型及配套 netfilter 配置 (默认启用)
-#    --ipset-max N         设置 CONFIG_IP_SET_MAX, N in 2..65534 (默认 65534, 与参考仓库一致;
-#                          每个 netns 预留 N*8 字节指针表, arm64 上 65534 约 512 KiB/netns, 可用 --ipset-max 256 下调)
 #    --no-qdisc            跳过 CAKE/connmark/TTL/HopLimit 等 Qdisc 扩展配置 (默认启用; FQ/FQ_CODEL/WireGuard 基线已有)
 #    --adios-lock MODE     ADIOS 运行时切换拦截: off|cpq|all (默认 off)
 #                          注意: 只影响"拦截", 不影响默认调度器 —— 只要没加 --no-adios,
@@ -89,8 +86,6 @@ ENABLE_UNICODE=1
 ENABLE_LZ4KDS=1
 ENABLE_BBRV3=1
 BBRV3_DEFAULT=1
-ENABLE_IPSET=1
-IPSET_MAX=65534
 ENABLE_QDISC=1
 
 # 补丁文件名刻意与上传的 fusebpf-fix.zip 内保持一字不差:
@@ -133,9 +128,6 @@ while [ $# -gt 0 ]; do
     --no-lz4kd)        ENABLE_LZ4KDS=0; shift ;;
     --no-bbrv3)        ENABLE_BBRV3=0; shift ;;
     --no-bbrv3-default) BBRV3_DEFAULT=0; shift ;;
-    --no-ipset)        ENABLE_IPSET=0; shift ;;
-    --ipset-max)       IPSET_MAX="${2:?}"; shift 2 ;;
-    --ipset-max=*)     IPSET_MAX="${1#*=}"; shift ;;
     --no-qdisc)        ENABLE_QDISC=0; shift ;;
     --adios-lock)      ADIOS_LOCK="${2:?}"; shift 2 ;;
     --adios-lock=*)    ADIOS_LOCK="${1#*=}"; shift ;;
@@ -147,13 +139,6 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$ENABLE_BBRV3" = 1 ] || BBRV3_DEFAULT=0
-if [ "$ENABLE_IPSET" = 1 ]; then
-  [[ "$IPSET_MAX" =~ ^[0-9]+$ ]] || die "--ipset-max 必须是十进制整数: $IPSET_MAX"
-  [ "$IPSET_MAX" -ge 2 ] && [ "$IPSET_MAX" -le 65534 ] \
-    || die "--ipset-max 超出 Kconfig range 2..65534: $IPSET_MAX"
-else
-  IPSET_MAX=0
-fi
 
 COMMON="$GKI_ROOT/common"
 [ -d "$COMMON" ] || die "内核树不存在: $COMMON (先克隆基线并 git am patches/*.patch)"
@@ -161,7 +146,7 @@ COMMON="$GKI_ROOT/common"
 # 选项只在全新树上可靠生效。同一开关组合允许重跑（补丁阶段支持跳过已应用
 # hunk），但把 --no-lz4kds 等切回默认并不会自动撤销已拷贝的驱动/补丁/配置，
 # 所以必须显式拒绝配置漂移，而不是留下混合内核树。
-INTEGRATION_STATE="v3 fusebpf=$ENABLE_FUSEBPF susfs=$ENABLE_SUSFS adios=$ENABLE_ADIOS unicode=$ENABLE_UNICODE lz4kds=$ENABLE_LZ4KDS bbrv3=$ENABLE_BBRV3 bbrv3_default=$BBRV3_DEFAULT ipset=$ENABLE_IPSET ipset_max=$IPSET_MAX qdisc=$ENABLE_QDISC"
+INTEGRATION_STATE="v4 fusebpf=$ENABLE_FUSEBPF susfs=$ENABLE_SUSFS adios=$ENABLE_ADIOS unicode=$ENABLE_UNICODE lz4kds=$ENABLE_LZ4KDS bbrv3=$ENABLE_BBRV3 bbrv3_default=$BBRV3_DEFAULT qdisc=$ENABLE_QDISC"
 STATE_FILE="$GKI_ROOT/.ci-integrate.state"
 if [ -f "$STATE_FILE" ]; then
   PREV_STATE="$(cat "$STATE_FILE")"
@@ -183,7 +168,6 @@ log "KernelSU   : $KSU_REPO @ $KSU_BRANCH"
 [ "$ENABLE_UNICODE" = 1 ] && log "Unicode    : third_party/unicode_bypass (零宽字符绕过修复)"
 [ "$ENABLE_LZ4KDS" = 1 ]  && log "LZ4KDS+SDDC: third_party/lz4kds (crystal_hybridswap 私有 zram 内建, 默认 lz4kds, 模块静默替代)"
 [ "$ENABLE_BBRV3" = 1 ] && log "BBRv3      : third_party/networking/bbrv3 (重基线补丁, 默认选择=$BBRV3_DEFAULT)"
-[ "$ENABLE_IPSET" = 1 ] && log "IPSet      : 内核能力=$IPSET_MAX sets (用户态规则需另行配置)"
 [ "$ENABLE_QDISC" = 1 ] && log "Qdisc      : CAKE/connmark/TTL/HopLimit 编入能力 (运行时需用户态挂载策略)"
 
 # ============================================================================
@@ -718,13 +702,13 @@ stage_lz4kds() {
   ok "LZ4KDS + SDDC 集成完成 (内建 crystal_hybridswap + zsmalloc, 默认 lz4kds, 同名厂商模块静默跳过)"
 }
 # ============================================================================
-#  7. BBRv3 + IPSet + Qdisc 网络增强
+#  7. BBRv3 + Qdisc 网络增强
 # ============================================================================
 # BBRv3 内核代码来自 third_party/networking/bbrv3 的固定补丁，不在构建时联网追上游。
 # 补丁已按本地 ACK 6.6.165 基线 (24ed9ed6) 重基线，git apply --check 应无 fuzz 通过；
 # 若以后升级 ACK 月更/LTS 后失败，应重新审查并重基补丁，绝不能静默回退或忽略 hunk。
 stage_networking() {
-  log "=========== [7/8] 移植 BBRv3 / IPSet / Qdisc ==========="
+  log "=========== [7/8] 移植 BBRv3 / Qdisc ==========="
 
   if [ "$ENABLE_BBRV3" = 1 ]; then
     local src="$WORKSPACE/third_party/networking/bbrv3"
@@ -762,11 +746,6 @@ stage_networking() {
     log "BBRv3  : 已按 --no-bbrv3 跳过"
   fi
 
-  if [ "$ENABLE_IPSET" = 1 ]; then
-    log "IPSet  : 由 defconfig 阶段编入内核类型，上限 $IPSET_MAX"
-  else
-    log "IPSet  : 已按 --no-ipset 跳过"
-  fi
   if [ "$ENABLE_QDISC" = 1 ]; then
     log "Qdisc  : 由 defconfig 阶段编入 CAKE/connmark/TTL/HopLimit 支持"
   else
@@ -778,7 +757,7 @@ stage_networking() {
 #  8. defconfig 配置项
 # ============================================================================
 stage_defconfig() {
-  log "=========== [8/8] 写入 defconfig (KSU / SUSFS / ADIOS / Unicode / LZ4KDS / BBRv3 / IPSet / Qdisc) ==========="
+  log "=========== [8/8] 写入 defconfig (KSU / SUSFS / ADIOS / Unicode / LZ4KDS / BBRv3 / Qdisc) ==========="
   local defconfig="$COMMON/arch/arm64/configs/gki_defconfig"
   [ -f "$defconfig" ] || die "defconfig 不存在: $defconfig"
 
@@ -889,24 +868,6 @@ stage_defconfig() {
     fi
   fi
 
-  # ---- IPSet: 内核集合框架 + bitmap/hash/list 类型 + iptables set 匹配；不会自动创建任何规则 ----
-  # ACK 6.6 的 ip_set_net_init() 按此上限为每个 netns kvcalloc 指针表；默认 65534 与参考仓库一致，
-  # arm64 上每个 netns 约预留 512 KiB 指针表；可用 --ipset-max 下调（例如 256）。
-  if [ "$ENABLE_IPSET" = 1 ]; then
-    local ipset_cfg
-    for ipset_cfg in IP_SET IP_SET_BITMAP_IP IP_SET_BITMAP_IPMAC IP_SET_BITMAP_PORT \
-      IP_SET_HASH_IP IP_SET_HASH_IPMARK IP_SET_HASH_IPPORT IP_SET_HASH_IPPORTIP \
-      IP_SET_HASH_IPPORTNET IP_SET_HASH_IPMAC IP_SET_HASH_MAC \
-      IP_SET_HASH_NETPORTNET IP_SET_HASH_NET IP_SET_HASH_NETNET \
-      IP_SET_HASH_NETPORT IP_SET_HASH_NETIFACE IP_SET_LIST_SET \
-      NETFILTER_XT_MATCH_ADDRTYPE NETFILTER_XT_SET NETFILTER_XT_TARGET_LOG \
-      NETFILTER_XT_MATCH_RECENT IP6_NF_NAT IP6_NF_TARGET_MASQUERADE \
-      IP_NF_TARGET_REJECT IP6_NF_TARGET_REJECT; do
-      enable_config "$defconfig" "CONFIG_${ipset_cfg}=y"
-    done
-    set_config_value "$defconfig" "CONFIG_IP_SET_MAX=$IPSET_MAX"
-  fi
-
   # ---- Qdisc / 流量控制：只增加编译能力，FQ/FQ_CODEL/WireGuard 基线已是 y；仍需系统用 tc/netlink 挂载才生效 ----
   if [ "$ENABLE_QDISC" = 1 ]; then
     local qdisc_cfg
@@ -946,8 +907,6 @@ stage_defconfig() {
     echo "BBRV3=$([ "$ENABLE_BBRV3" = 1 ] && echo enabled || echo disabled)"
     echo "BBRV3_DEFAULT=$([ "$BBRV3_DEFAULT" = 1 ] && echo bbr3 || echo baseline)"
     echo "BBRV3_PATCH_SHA256=${BBRV3_PATCH_SHA256}"
-    echo "IPSET=$([ "$ENABLE_IPSET" = 1 ] && echo enabled || echo disabled)"
-    echo "IPSET_MAX=$([ "$ENABLE_IPSET" = 1 ] && echo "$IPSET_MAX" || echo n/a)"
     echo "QDISC_EXTENSIONS=$([ "$ENABLE_QDISC" = 1 ] && echo enabled || echo disabled)"
   } > "$GKI_ROOT/ci-build-info.env"
   ok "构建信息已写入: $GKI_ROOT/ci-build-info.env"
@@ -993,8 +952,7 @@ log "KSU 形态 : Built-In (CONFIG_KSU=y), 钩子方式由 BakaSU Kconfig choice
 [ "$ENABLE_UNICODE" = 1 ] && log "Unicode  : third_party/unicode_bypass (零宽字符绕过修复)"
 [ "$ENABLE_LZ4KDS" = 1 ]  && log "LZ4KDS   : third_party/lz4kds (crystal_hybridswap 私有 zram 内建, 默认 lz4kds + SDDC, 厂商同名模块静默跳过)"
 [ "$ENABLE_BBRV3" = 1 ] && log "BBRv3    : third_party/networking/bbrv3 (ACK 6.6.$BBRV3_BASELINE_SUBLEVEL 重基线补丁, 默认选择=$([ "$BBRV3_DEFAULT" = 1 ] && echo bbr3 || echo baseline))"
-[ "$ENABLE_IPSET" = 1 ] && log "IPSet    : 内核集合类型已编入 (max_sets=$IPSET_MAX)"
 [ "$ENABLE_QDISC" = 1 ] && log "Qdisc    : CAKE/connmark/TTL/HopLimit 内核支持已编入 (策略由用户态挂载)"
 log "内核树改动: $(git -C "$COMMON" status --porcelain | wc -l) 个文件"
 log "========================================="
-ok "BakaSU (Built-In 内建) + fusebpf + SUSFS + ADIOS + Unicode + LZ4KDS + SDDC + BBRv3/IPSet/Qdisc 集成完成"
+ok "BakaSU (Built-In 内建) + fusebpf + SUSFS + ADIOS + Unicode + LZ4KDS + SDDC + BBRv3/Qdisc 集成完成"

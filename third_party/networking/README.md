@@ -1,6 +1,6 @@
-# 网络增强移植（BBRv3 / IPSet / Qdisc）
+# 网络增强移植（BBRv3 / Qdisc）
 
-本目录只保存**本地重基线后的 BBRv3 内核补丁**；IPSet 与 Qdisc 是 Linux ACK 已有子系统，由 `scripts/ci-integrate.sh` 写入 defconfig，不需要携带源码。未移植 CIFS。
+本目录只保存**本地重基线后的 BBRv3 内核补丁**；Qdisc 是 Linux ACK 已有子系统，由 `scripts/ci-integrate.sh` 写入 defconfig，不需要携带源码。未移植 CIFS。
 
 ## BBRv3 补丁来源与本地改动
 
@@ -17,16 +17,14 @@
 `scripts/ci-integrate.sh` 默认启用，均可用参数独立关闭：
 
 - `--no-bbrv3`：不应用补丁、不写 BBRv3 配置；默认启用时会校验补丁 SHA-256、固定 ACK 6.6.165 基线，并用 `git apply` 干净应用，失败即终止，不静默回退 BBRv1。`--no-bbrv3-default` 只编入算法而保留基线默认拥塞控制；默认与参考仓库一致，写入 `CONFIG_TCP_CONG_BBR3=y`、`CONFIG_DEFAULT_BBR3=y`、`CONFIG_DEFAULT_TCP_CONG="bbr3"`。
-- `--no-ipset`：不启用 IPSet；默认写入核心、bitmap/hash/list 各类型、`NETFILTER_XT_SET` 以及参考仓库同组的 NAT/LOG/RECENT/REJECT 配套配置。上限默认照搬参考仓库，为 **65534**；`--ipset-max N` 可在 2..65534 范围覆盖，资源敏感时可下调。ACK 6.6 的 `ip_set_net_init()` 在每个 netns 按 `N * sizeof(struct ip_set *)` 调用 `kvcalloc`；arm64 上 65534 约 512 KiB/netns，即使没有任何集合也会预留该指针表。
 - `--no-qdisc`：不写入 Qdisc 扩展；默认启用并写入 `NET_SCH_CAKE=y`、`NET_ACT_CONNMARK=y`、`IP_NF_TARGET_TTL=y`、`IP6_NF_TARGET_HL=y`、`IP6_NF_MATCH_HL=y`；FQ、FQ_CODEL、WireGuard 在固定 ACK `gki_defconfig` 本来已是 `=y`，脚本显式固化以防漂移。
 
-IPSet、Qdisc 只增加**内核能力**：不会自动创建 ipset 集合、防火墙规则或挂载 CAKE；内核也不控制 Android 系统选择哪个 qdisc、是否安装 `ipset`/`tc`。
+Qdisc 只增加**内核能力**：不会自动挂载 CAKE 或改变系统的 qdisc 选择；内核也不控制 Android 是否安装或配置 `tc`。
 
 ## 运行时核对与限制
 
 - BBRv3 仅控制本机作为发送端的 TCP，不影响远端服务器发起的下载拥塞控制，也不控制转发流量。可查 `/proc/sys/net/ipv4/tcp_available_congestion_control`、`/proc/sys/net/ipv4/tcp_congestion_control`；有 root 时可用 `sysctl -w net.ipv4.tcp_congestion_control=bbr3` 临时选择（仅影响新连接）。
 - 第三方 backport 属实验性：上游 Google 定位为研究/广泛测试用途，IETF BBR 草案仍为 Experimental。修改涉及核心 TCP 输入/输出、速率采样、ECN/TLP 恢复和 ABI 字段，不只是新算法文件。必须经 CI 完整编译、产物符号校验与真机弱网/并发/耗电回归后才能当作稳定默认。
-- IPSet 需内核编入 + 用户态 `ipset(8)`/兼容 netlink 工具 + iptables/nftables 规则，普通非 root 应用通常无法直接使用。
 - Qdisc 需 `tc`/netlink 实际挂到目标网卡出口；CAKE 默认不限速，整形需正确带宽/方向。FQ/FQ_CODEL 等文件已内置不等于正在使用。
 - 当前仓库本地环境没有 Linux ARM64 编译链；最终是否可编译由 `.github/workflows/build.yml` 的 CI 构建证明。未进行实机网络性能验证。
 
