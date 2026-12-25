@@ -1,5 +1,5 @@
 # ============================================================================
-#  GKI 2.0 内核构建流程 —— BakaSU + fusebpf + SUSFS + ADIOS + Unicode 绕过 + LZ4KDS + SDDC
+#  GKI 2.0 内核构建流程 —— BakaSU + fusebpf + SUSFS + ADIOS + Unicode 绕过 + LZ4KDS + SDDC + BBRv3/IPSet/Qdisc
 # ----------------------------------------------------------------------------
 #  流程:
 #    1. 准备环境 (磁盘清理 + 编译依赖)
@@ -7,15 +7,17 @@
 #    3. git am patches/*.patch 打上 7 个 GKI 定制补丁
 #    4. 准备 clang-19 / lld-19 / llvm-19 + AOSP build-tools (pahole 等)
 #    5. scripts/ci-integrate.sh 集成 BakaSU(Built-In 内建 CONFIG_KSU=y) + fusebpf + SUSFS + ADIOS + Unicode + LZ4KDS + SDDC
-#    6. 生成 defconfig 并校验配置项
-#    7. 编译 Image 并校验产物 (版本串 / KSU / SUSFS / ADIOS / fusebpf / LZ4KDS + SDDC)
+#       + BBRv3/IPSet/Qdisc (网络增强默认编入 Image)
+#    6. 生成 defconfig 并校验配置项 (含 BBRv3 默认算法、IPSet、CAKE/Qdisc 扩展)
+#    7. 编译 Image 并校验产物 (版本串 / KSU / SUSFS / ADIOS / fusebpf / LZ4KDS + SDDC / BBRv3 / IPSet / Qdisc)
 #    8. 用 third_party/AnyKernel3 打包成可直刷的 zip
 #    9. 仅上传 AnyKernel3 可刷包本身作为 artifact (原始 zip 直传, 不再附加 Image/kernel.release/build-info 或套外层归档)
 #
 #  说明: 本工作流只编译 + 打包, 刻意不创建 Release、不构建 KernelSU 管理器。
-#        fusebpf / Unicode 绕过 / LZ4KDS 驱动均来自 third_party/, 在 ci-integrate.sh 里于编译前集成。
+#        fusebpf / Unicode 绕过 / LZ4KDS 驱动 / BBRv3 重基线补丁均来自 third_party/, 在 ci-integrate.sh 里于编译前集成。
+#        IPSet 与 Qdisc 扩展仅写 Kconfig；只编译能力，不自动创建防火墙规则或挂载队列策略。
 # ============================================================================
-name: 内核构建流程 (GKI 2.0 BakaSU + fusebpf + SUSFS + ADIOS + Unicode + LZ4KDS + SDDC)
+name: 内核构建流程 (GKI 2.0 BakaSU + fusebpf + SUSFS + ADIOS + Unicode + LZ4KDS + SDDC + BBRv3/IPSet/Qdisc)
 
 on:
   workflow_call:
@@ -143,6 +145,7 @@ jobs:
           printf ' SUSFS        : %s @ %s\n' "$INPUT_SUSFS_REPO" "$INPUT_SUSFS_BRANCH"
           printf ' ADIOS 拦截   : %s\n' "$INPUT_ADIOS_LOCK"
           echo " LZ4KDS+SDDC  : third_party/lz4kds (内建 crystal_hybridswap 私有 zram, 默认 lz4kds, LZ4KD delta + SDDC)"
+          echo " 网络增强     : BBRv3 默认 + IPSet(65534 sets, 对齐参考仓库) + CAKE/connmark/TTL/HopLimit (第三方 backport, 需真机回归)"
           printf " 额外后缀     : '%s'\n" "$INPUT_CUSTOM_SUFFIX"
           echo "====================================================="
 
@@ -249,7 +252,7 @@ jobs:
           "$LLVM_BIN/ld.lld" --version
           "$GKI_ROOT/kbt/linux-x86/bin/pahole" --version
 
-      - name: 集成内核特性 (BakaSU + fusebpf + SUSFS + ADIOS + Unicode + LZ4KDS + SDDC)
+      - name: 集成内核特性 (BakaSU + fusebpf + SUSFS + ADIOS + Unicode + LZ4KDS + SDDC + BBRv3/IPSet/Qdisc)
         shell: bash
         run: |
           set -euo pipefail
@@ -298,6 +301,26 @@ jobs:
                    CONFIG_CRYSTAL_HYBRIDSWAP_SDDC_ZMS_NATIVE=y; do
             grep -qx "$c" "$CONF" || { echo "::error::defconfig 缺少 $c"; exit 1; }
           done
+          # ---- 网络增强: 断言经 Kconfig olddefconfig 解析后的最终配置，而不是只看写入 defconfig 成功 ----
+          for c in CONFIG_TCP_CONG_BBR=y CONFIG_TCP_CONG_BBR3=y CONFIG_DEFAULT_BBR3=y \
+                   CONFIG_NET_SCHED=y CONFIG_NET_SCH_FQ=y CONFIG_NET_SCH_FQ_CODEL=y \
+                   CONFIG_NET_SCH_CAKE=y CONFIG_NET_ACT_CONNMARK=y \
+                   CONFIG_IP_NF_TARGET_TTL=y CONFIG_IP6_NF_TARGET_HL=y CONFIG_IP6_NF_MATCH_HL=y \
+                   CONFIG_WIREGUARD=y CONFIG_IP_SET=y CONFIG_IP_SET_MAX=65534 \
+                   CONFIG_IP_SET_BITMAP_IP=y CONFIG_IP_SET_BITMAP_IPMAC=y CONFIG_IP_SET_BITMAP_PORT=y \
+                   CONFIG_IP_SET_HASH_IP=y CONFIG_IP_SET_HASH_IPMARK=y CONFIG_IP_SET_HASH_IPPORT=y \
+                   CONFIG_IP_SET_HASH_IPPORTIP=y CONFIG_IP_SET_HASH_IPPORTNET=y CONFIG_IP_SET_HASH_IPMAC=y \
+                   CONFIG_IP_SET_HASH_MAC=y CONFIG_IP_SET_HASH_NETPORTNET=y CONFIG_IP_SET_HASH_NET=y \
+                   CONFIG_IP_SET_HASH_NETNET=y CONFIG_IP_SET_HASH_NETPORT=y CONFIG_IP_SET_HASH_NETIFACE=y \
+                   CONFIG_IP_SET_LIST_SET=y CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y CONFIG_NETFILTER_XT_SET=y \
+                   CONFIG_NETFILTER_XT_TARGET_LOG=y CONFIG_NETFILTER_XT_MATCH_RECENT=y \
+                   CONFIG_IP6_NF_NAT=y CONFIG_IP6_NF_TARGET_MASQUERADE=y \
+                   CONFIG_IP_NF_TARGET_REJECT=y CONFIG_IP6_NF_TARGET_REJECT=y; do
+            grep -qx "$c" "$CONF" || { echo "::error::最终 .config 缺少网络增强项 $c (Kconfig 依赖未满足或被静默丢弃)"; exit 1; }
+          done
+          grep -qxF 'CONFIG_DEFAULT_TCP_CONG="bbr3"' "$CONF" \
+            || { echo '::error::CONFIG_DEFAULT_TCP_CONG 未解析为 bbr3'; exit 1; }
+          echo '网络增强配置: BBRv3 默认 + IPSet(65534 sets, 对齐参考仓库) + CAKE/connmark/TTL/HopLimit 已落入 out/.config'
           # BakaSU 管理器的内核驱动版本直接展示 KSU_VERSION_FULL; 必须带 @BakaSU 品牌后缀。
           grep -qxF 'CONFIG_KSU_FULL_NAME_FORMAT="%TAG_NAME%-%COMMIT_SHA%@%REPO_NAME%"' "$CONF" \
             || { echo '::error::CONFIG_KSU_FULL_NAME_FORMAT 未设置为带 @BakaSU 的完整格式'; exit 1; }
@@ -426,7 +449,7 @@ jobs:
           } >> "$GITHUB_ENV"
           ls -lh out/arch/arm64/boot/Image
 
-      - name: 校验产物 (KSU Built-In / SUSFS / ADIOS / fusebpf / LZ4KDS + SDDC)
+      - name: 校验产物 (KSU Built-In / SUSFS / ADIOS / fusebpf / LZ4KDS + SDDC / BBRv3 / IPSet / Qdisc)
         shell: bash
         working-directory: gki-kernel/common
         run: |
@@ -445,6 +468,16 @@ jobs:
             || { echo '::error::vmlinux 缺少带 @BakaSU 后缀的 BakaSU 完整驱动版本串'; exit 1; }
           echo "BakaSU: 驱动完整版本串已就绪 ($KSU_FULL_VERSION)"
           nm out/vmlinux | grep -q 'adios' || { echo '::error::vmlinux 中找不到任何 ADIOS 符号'; exit 1; }
+          # 网络增强: 编译进 Image 的子系统必须实际链接入 vmlinux；配置项存在不等于源码被编入。
+          nm out/vmlinux | grep -qE ' [tT] bbr3_main$' \
+            || { echo '::error::vmlinux 缺少 bbr3_main，BBRv3 未内建或补丁未完整编译'; exit 1; }
+          nm out/vmlinux | grep -qE ' [tT] cake_qdisc_ops$' \
+            || { echo '::error::vmlinux 缺少 cake_qdisc_ops，CAKE qdisc 未内建'; exit 1; }
+          nm out/vmlinux | grep -qE ' [tT] ip_set_net_ops$' \
+            || { echo '::error::vmlinux 缺少 ip_set_net_ops，IPSet 核心未内建'; exit 1; }
+          nm out/vmlinux | grep -qE ' [tT] act_connmark_ops$' \
+            || { echo '::error::vmlinux 缺少 act_connmark_ops，tc connmark action 未内建'; exit 1; }
+          echo '网络增强: BBRv3 (bbr3_main) / CAKE / IPSet / connmark 已链接进 vmlinux'
           # LZ4KDS + SDDC 必须内建进 vmlinux (=y):
           #   - crystal_hybridswap_signal_pressure 是驱动 EXPORT_SYMBOL_GPL 的公开入口;
           #   - SDDC 管理器 + LZ4KD delta 编解码函数来自私有 zram.o, 确认整条数据通路已链接;

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-#  GKI 2.0 内核集成脚本 —— BakaSU + fusebpf + SUSFS + ADIOS + Unicode 绕过 + LZ4KDS + SDDC
+#  GKI 2.0 内核集成脚本 —— BakaSU + fusebpf + SUSFS + ADIOS + Unicode 绕过 + LZ4KDS + SDDC + BBRv3/IPSet/Qdisc
 # ----------------------------------------------------------------------------
 #  在 "$GKI_ROOT/common" (ACK 基线 + patches/*.patch 已 git am 到位的内核树) 之上:
 #    1. 集成 BakaSU (KernelSU, Built-In 内建 CONFIG_KSU=y): drivers/kernelsu 符号链接 + Makefile/Kconfig
@@ -13,7 +13,9 @@
 #       的 crystal_hybridswap, 已迁移到 6.6 ACK; 内建 drivers/block/crystal_hybridswap, 默认 lz4kds,
 #       私有 zcomp 后端提供 LZ4KD 普通/delta 编解码, SDDC 做 REF/ALIAS/DELTA 跨页相似性去重)
 #       并给 kernel/module/main.c 打内建模块静默替代补丁 (厂商 zram.ko/zsmalloc.ko 加载返回成功但不加载)
-#    7. 写入 KSU / SUSFS / ADIOS / Unicode / LZ4KDS 的 defconfig 配置项 (fusebpf 无配置项, 无条件生效);
+#    7. 移植网络增强: 应用按 ACK 6.6.165 重基线的 BBRv3 backport (third_party/networking/bbrv3)，
+#       并写入 IPSet、Qdisc(CAKE/connmark/TTL/HopLimit) 配置。只编译内核能力，不创建防火墙或挂载 Qdisc
+#    8. 写入 KSU / SUSFS / ADIOS / Unicode / LZ4KDS / 网络增强 的 defconfig 配置项 (fusebpf 无配置项, 无条件生效);
 #       LZ4KDS 启用时关闭通用 zram, 内建 crystal_hybridswap + zsmalloc, 只编译 Image 默认算法 lz4kds 也能生效
 #  同一开关组合可重跑: 会更新 KernelSU/SUSFS 源码并跳过已应用补丁。
 #  改变 --no-* 开/关组合需要重新准备干净内核树: 脚本会记录首次集成配置并
@@ -51,6 +53,12 @@
 #    --no-unicode          跳过 Unicode 零宽字符绕过补丁 (third_party/unicode_bypass)
 #    --no-lz4kds           跳过 LZ4KDS + SDDC zram 驱动 (third_party/lz4kds; 默认内建 crystal_hybridswap + zsmalloc, 默认算法 lz4kds)
 #    --no-lz4kd            兼容旧参数名, 等同 --no-lz4kds
+#    --no-bbrv3            跳过 BBRv3 补丁及 TCP_CONG_BBR3 配置 (第三方实验性 backport, 默认启用)
+#    --no-bbrv3-default    仅编入 BBRv3 但不改默认拥塞控制 (默认设为 bbr3; 可与 --no-bbrv3 同用)
+#    --no-ipset            跳过 IPSet 核心/类型及配套 netfilter 配置 (默认启用)
+#    --ipset-max N         设置 CONFIG_IP_SET_MAX, N in 2..65534 (默认 65534, 与参考仓库一致;
+#                          每个 netns 预留 N*8 字节指针表, arm64 上 65534 约 512 KiB/netns, 可用 --ipset-max 256 下调)
+#    --no-qdisc            跳过 CAKE/connmark/TTL/HopLimit 等 Qdisc 扩展配置 (默认启用; FQ/FQ_CODEL/WireGuard 基线已有)
 #    --adios-lock MODE     ADIOS 运行时切换拦截: off|cpq|all (默认 off)
 #                          注意: 只影响"拦截", 不影响默认调度器 —— 只要没加 --no-adios,
 #                          elevator_get_default() 都会被改成 adios
@@ -79,6 +87,11 @@ ENABLE_SUSFS=1
 ENABLE_ADIOS=1
 ENABLE_UNICODE=1
 ENABLE_LZ4KDS=1
+ENABLE_BBRV3=1
+BBRV3_DEFAULT=1
+ENABLE_IPSET=1
+IPSET_MAX=65534
+ENABLE_QDISC=1
 
 # 补丁文件名刻意与上传的 fusebpf-fix.zip 内保持一字不差:
 # 拿到新补丁时直接覆盖这两个目录即可, 不需要再改名或改动本脚本。
@@ -90,6 +103,9 @@ LZ4KDS_DRIVER="crystal_hybridswap"
 LZ4KDS_MODULE_PATCH="lz4kds-builtin-modules.patch"
 ADIOS_LOCK="off"
 ALLOW_REJ=0
+BBRV3_PATCH="0001-net-tcp-backport-BBRv3-to-android15-6.6.patch"
+BBRV3_PATCH_SHA256="1169d3970c4c67d12bcf26f18dc203e2d28570e38300ec3ef6ca333c9491d099"
+BBRV3_BASELINE_SUBLEVEL="165"
 
 log()  { printf '\033[1;34m[INFO]\033[0m %s\n' "$*"; }
 ok()   { printf '\033[1;32m[ OK ]\033[0m %s\n' "$*"; }
@@ -115,6 +131,12 @@ while [ $# -gt 0 ]; do
     --no-unicode)      ENABLE_UNICODE=0; shift ;;
     --no-lz4kds)       ENABLE_LZ4KDS=0; shift ;;
     --no-lz4kd)        ENABLE_LZ4KDS=0; shift ;;
+    --no-bbrv3)        ENABLE_BBRV3=0; shift ;;
+    --no-bbrv3-default) BBRV3_DEFAULT=0; shift ;;
+    --no-ipset)        ENABLE_IPSET=0; shift ;;
+    --ipset-max)       IPSET_MAX="${2:?}"; shift 2 ;;
+    --ipset-max=*)     IPSET_MAX="${1#*=}"; shift ;;
+    --no-qdisc)        ENABLE_QDISC=0; shift ;;
     --adios-lock)      ADIOS_LOCK="${2:?}"; shift 2 ;;
     --adios-lock=*)    ADIOS_LOCK="${1#*=}"; shift ;;
     --no-adios-lock)   ADIOS_LOCK="off"; shift ;;
@@ -124,13 +146,22 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+[ "$ENABLE_BBRV3" = 1 ] || BBRV3_DEFAULT=0
+if [ "$ENABLE_IPSET" = 1 ]; then
+  [[ "$IPSET_MAX" =~ ^[0-9]+$ ]] || die "--ipset-max 必须是十进制整数: $IPSET_MAX"
+  [ "$IPSET_MAX" -ge 2 ] && [ "$IPSET_MAX" -le 65534 ] \
+    || die "--ipset-max 超出 Kconfig range 2..65534: $IPSET_MAX"
+else
+  IPSET_MAX=0
+fi
+
 COMMON="$GKI_ROOT/common"
 [ -d "$COMMON" ] || die "内核树不存在: $COMMON (先克隆基线并 git am patches/*.patch)"
 
 # 选项只在全新树上可靠生效。同一开关组合允许重跑（补丁阶段支持跳过已应用
 # hunk），但把 --no-lz4kds 等切回默认并不会自动撤销已拷贝的驱动/补丁/配置，
 # 所以必须显式拒绝配置漂移，而不是留下混合内核树。
-INTEGRATION_STATE="v2 fusebpf=$ENABLE_FUSEBPF susfs=$ENABLE_SUSFS adios=$ENABLE_ADIOS unicode=$ENABLE_UNICODE lz4kds=$ENABLE_LZ4KDS"
+INTEGRATION_STATE="v3 fusebpf=$ENABLE_FUSEBPF susfs=$ENABLE_SUSFS adios=$ENABLE_ADIOS unicode=$ENABLE_UNICODE lz4kds=$ENABLE_LZ4KDS bbrv3=$ENABLE_BBRV3 bbrv3_default=$BBRV3_DEFAULT ipset=$ENABLE_IPSET ipset_max=$IPSET_MAX qdisc=$ENABLE_QDISC"
 STATE_FILE="$GKI_ROOT/.ci-integrate.state"
 if [ -f "$STATE_FILE" ]; then
   PREV_STATE="$(cat "$STATE_FILE")"
@@ -151,6 +182,9 @@ log "KernelSU   : $KSU_REPO @ $KSU_BRANCH"
 [ "$ENABLE_SUSFS" = 1 ]   && log "SUSFS      : $SUSFS_REPO @ $SUSFS_BRANCH"
 [ "$ENABLE_UNICODE" = 1 ] && log "Unicode    : third_party/unicode_bypass (零宽字符绕过修复)"
 [ "$ENABLE_LZ4KDS" = 1 ]  && log "LZ4KDS+SDDC: third_party/lz4kds (crystal_hybridswap 私有 zram 内建, 默认 lz4kds, 模块静默替代)"
+[ "$ENABLE_BBRV3" = 1 ] && log "BBRv3      : third_party/networking/bbrv3 (重基线补丁, 默认选择=$BBRV3_DEFAULT)"
+[ "$ENABLE_IPSET" = 1 ] && log "IPSet      : 内核能力=$IPSET_MAX sets (用户态规则需另行配置)"
+[ "$ENABLE_QDISC" = 1 ] && log "Qdisc      : CAKE/connmark/TTL/HopLimit 编入能力 (运行时需用户态挂载策略)"
 
 # ============================================================================
 #  通用小工具
@@ -278,7 +312,7 @@ apply_patch_file() {  # apply_patch_file FILE DESC  (返回非 0 表示有 hunk 
 #  1. BakaSU (KernelSU) 集成
 # ============================================================================
 stage_ksu() {
-  log "=========== [1/7] 集成 BakaSU (KernelSU) ==========="
+  log "=========== [1/8] 集成 BakaSU (KernelSU) ==========="
   local ksu_dir="$GKI_ROOT/KernelSU"
   local drivers="$COMMON/drivers"
 
@@ -363,7 +397,7 @@ stage_ksu() {
 #  2. fusebpf 内核侧补丁 (third_party/fusebpf, v3 上游式实现)
 # ============================================================================
 stage_fusebpf() {
-  log "=========== [2/7] 应用 fusebpf 内核侧补丁 (v3) ==========="
+  log "=========== [2/8] 应用 fusebpf 内核侧补丁 (v3) ==========="
   # 补丁只来自本仓库 third_party/fusebpf (KSU 仓库的 kernel-patches/fusebpf 已随开关下线删除)
   local src="$WORKSPACE/third_party/fusebpf"
   local patch="$src/$FUSEBPF_PATCH"
@@ -403,7 +437,7 @@ stage_fusebpf() {
 #  3. SUSFS (gitlab simonpunk 上游)
 # ============================================================================
 stage_susfs() {
-  log "=========== [3/7] 应用 SUSFS 补丁 ==========="
+  log "=========== [3/8] 应用 SUSFS 补丁 ==========="
   local susfs_dir="$GKI_ROOT/susfs4ksu"
   local patch_name="50_add_susfs_in_gki-${ANDROID_VERSION}-${KERNEL_VERSION}.patch"
 
@@ -572,7 +606,7 @@ inject_adios_lock() {  # inject_adios_lock MODE(off|cpq|all)
 }
 
 stage_adios() {
-  log "=========== [4/7] 应用 ADIOS IO 调度器 ==========="
+  log "=========== [4/8] 应用 ADIOS IO 调度器 ==========="
   local src="$WORKSPACE/third_party/adios"
   local patch="$src/14-adios.patch"
   [ -f "$patch" ] || die "ADIOS 补丁缺失: $patch"
@@ -602,7 +636,7 @@ stage_adios() {
 #  5. Unicode 零宽字符绕过 (third_party/unicode_bypass)
 # ============================================================================
 stage_unicode_bypass() {
-  log "=========== [5/7] 应用 Unicode 零宽字符绕过补丁 ==========="
+  log "=========== [5/8] 应用 Unicode 零宽字符绕过补丁 ==========="
   local src="$WORKSPACE/third_party/unicode_bypass"
   local patch="$src/$UNICODE_PATCH"
   [ -f "$patch" ] || die "Unicode 绕过补丁缺失: $patch"
@@ -624,7 +658,7 @@ stage_unicode_bypass() {
 #  6. LZ4KDS + SDDC zram 驱动 (third_party/lz4kds)
 # ============================================================================
 stage_lz4kds() {
-  log "=========== [6/7] 集成 LZ4KDS + SDDC zram 驱动 ==========="
+  log "=========== [6/8] 集成 LZ4KDS + SDDC zram 驱动 ==========="
   local src="$WORKSPACE/third_party/lz4kds"
   local driver="$src/$LZ4KDS_DRIVER"
   local modpatch="$src/$LZ4KDS_MODULE_PATCH"
@@ -684,10 +718,67 @@ stage_lz4kds() {
   ok "LZ4KDS + SDDC 集成完成 (内建 crystal_hybridswap + zsmalloc, 默认 lz4kds, 同名厂商模块静默跳过)"
 }
 # ============================================================================
-#  7. defconfig 配置项
+#  7. BBRv3 + IPSet + Qdisc 网络增强
+# ============================================================================
+# BBRv3 内核代码来自 third_party/networking/bbrv3 的固定补丁，不在构建时联网追上游。
+# 补丁已按本地 ACK 6.6.165 基线 (24ed9ed6) 重基线，git apply --check 应无 fuzz 通过；
+# 若以后升级 ACK 月更/LTS 后失败，应重新审查并重基补丁，绝不能静默回退或忽略 hunk。
+stage_networking() {
+  log "=========== [7/8] 移植 BBRv3 / IPSet / Qdisc ==========="
+
+  if [ "$ENABLE_BBRV3" = 1 ]; then
+    local src="$WORKSPACE/third_party/networking/bbrv3"
+    local patch="$src/$BBRV3_PATCH"
+    local actual_sha
+
+    [ -f "$patch" ] || die "BBRv3 补丁缺失: $patch"
+    [ "$ANDROID_VERSION" = 'android15' ] && [ "$KERNEL_VERSION" = '6.6' ] \
+      || die "BBRv3 固定补丁只适用于 android15-6.6，当前为 $ANDROID_VERSION-$KERNEL_VERSION"
+    grep -qx "SUBLEVEL = $BBRV3_BASELINE_SUBLEVEL" "$COMMON/Makefile" \
+      || die "BBRv3 补丁按 ACK 6.6.$BBRV3_BASELINE_SUBLEVEL 重基线，当前源码 SUBLEVEL 不匹配；请重基补丁并更新脚本常量"
+    actual_sha="$(sha256sum "$patch" | awk '{print $1}')"
+    [ "$actual_sha" = "$BBRV3_PATCH_SHA256" ] \
+      || die "BBRv3 补丁校验和不符: 期望 $BBRV3_PATCH_SHA256 实际 $actual_sha"
+    log "BBRv3 补丁: $src/$BBRV3_PATCH (SHA-256 已校验)"
+
+    # 本地补丁是干净的 git diff，apply_patch_file 会优先 git apply；不再依赖上游补丁的 fuzz。
+    apply_patch_file "$patch" "BBRv3 backport (ACK 6.6.$BBRV3_BASELINE_SUBLEVEL 重基线)" \
+      || die "BBRv3 补丁未完整应用；请检查基线并重基补丁，不能静默回退到 BBRv1"
+
+    verify_marker net/ipv4/tcp_bbr3.c '#define BBR_VERSION' 'BBRv3 版本定义'
+    verify_marker net/ipv4/tcp_bbr3.c 'static void bbr3_main(struct sock *sk, const struct rate_sample *rs)' 'BBRv3 主控制循环'
+    verify_marker net/ipv4/tcp_bbr3.c 'tcp_register_congestion_control(&tcp_bbr_cong_ops)' 'BBRv3 拥塞控制注册'
+    verify_marker net/ipv4/tcp_bbr3.c 'MODULE_LICENSE("Dual BSD/GPL")' 'BBRv3 许可证'
+    verify_marker net/ipv4/Kconfig 'config TCP_CONG_BBR3' 'TCP_CONG_BBR3 Kconfig'
+    verify_marker net/ipv4/Kconfig 'default "bbr3" if DEFAULT_BBR3' 'BBRv3 默认拥塞控制 Kconfig'
+    verify_marker net/ipv4/Makefile 'obj-$(CONFIG_TCP_CONG_BBR3) += tcp_bbr3.o' 'tcp_bbr3.o 编译目标'
+    verify_marker include/net/tcp.h 'TCP_CONG_WANTS_CE_EVENTS' 'BBRv3 TCP 速率采样/ECN ABI 扩展'
+    verify_marker net/ipv4/tcp_input.c 'tcp_process_tlp_ack(sk, ack, flag, &rs);' 'BBRv3 TLP 恢复采样挂接'
+    local tlp_calls
+    tlp_calls="$(grep -c 'tcp_process_tlp_ack(sk, ack, flag, &rs);' "$COMMON/net/ipv4/tcp_input.c" || true)"
+    [ "$tlp_calls" -ge 2 ] || die "BBRv3 TLP 挂接不完整: 只找到 $tlp_calls 处四参数调用 (期望 2)"
+    ok "BBRv3 集成完成 (ACK 6.6.$BBRV3_BASELINE_SUBLEVEL 干净应用；仍属第三方实验性 backport)"
+  else
+    log "BBRv3  : 已按 --no-bbrv3 跳过"
+  fi
+
+  if [ "$ENABLE_IPSET" = 1 ]; then
+    log "IPSet  : 由 defconfig 阶段编入内核类型，上限 $IPSET_MAX"
+  else
+    log "IPSet  : 已按 --no-ipset 跳过"
+  fi
+  if [ "$ENABLE_QDISC" = 1 ]; then
+    log "Qdisc  : 由 defconfig 阶段编入 CAKE/connmark/TTL/HopLimit 支持"
+  else
+    log "Qdisc  : 已按 --no-qdisc 跳过"
+  fi
+}
+
+# ============================================================================
+#  8. defconfig 配置项
 # ============================================================================
 stage_defconfig() {
-  log "=========== [7/7] 写入 defconfig (KSU / SUSFS / ADIOS / Unicode / LZ4KDS) ==========="
+  log "=========== [8/8] 写入 defconfig (KSU / SUSFS / ADIOS / Unicode / LZ4KDS / BBRv3 / IPSet / Qdisc) ==========="
   local defconfig="$COMMON/arch/arm64/configs/gki_defconfig"
   [ -f "$defconfig" ] || die "defconfig 不存在: $defconfig"
 
@@ -788,6 +879,43 @@ stage_defconfig() {
     fi
   fi
 
+  # ---- BBRv3: 仅启用补丁新增的算法；默认选择 bbr3 是参考仓库行为，可用 --no-bbrv3-default 保留基线默认 ----
+  if [ "$ENABLE_BBRV3" = 1 ]; then
+    enable_config "$defconfig" 'CONFIG_TCP_CONG_BBR=y'
+    enable_config "$defconfig" 'CONFIG_TCP_CONG_BBR3=y'
+    if [ "$BBRV3_DEFAULT" = 1 ]; then
+      enable_config "$defconfig" 'CONFIG_DEFAULT_BBR3=y'
+      set_config_value "$defconfig" 'CONFIG_DEFAULT_TCP_CONG="bbr3"'
+    fi
+  fi
+
+  # ---- IPSet: 内核集合框架 + bitmap/hash/list 类型 + iptables set 匹配；不会自动创建任何规则 ----
+  # ACK 6.6 的 ip_set_net_init() 按此上限为每个 netns kvcalloc 指针表；默认 65534 与参考仓库一致，
+  # arm64 上每个 netns 约预留 512 KiB 指针表；可用 --ipset-max 下调（例如 256）。
+  if [ "$ENABLE_IPSET" = 1 ]; then
+    local ipset_cfg
+    for ipset_cfg in IP_SET IP_SET_BITMAP_IP IP_SET_BITMAP_IPMAC IP_SET_BITMAP_PORT \
+      IP_SET_HASH_IP IP_SET_HASH_IPMARK IP_SET_HASH_IPPORT IP_SET_HASH_IPPORTIP \
+      IP_SET_HASH_IPPORTNET IP_SET_HASH_IPMAC IP_SET_HASH_MAC \
+      IP_SET_HASH_NETPORTNET IP_SET_HASH_NET IP_SET_HASH_NETNET \
+      IP_SET_HASH_NETPORT IP_SET_HASH_NETIFACE IP_SET_LIST_SET \
+      NETFILTER_XT_MATCH_ADDRTYPE NETFILTER_XT_SET NETFILTER_XT_TARGET_LOG \
+      NETFILTER_XT_MATCH_RECENT IP6_NF_NAT IP6_NF_TARGET_MASQUERADE \
+      IP_NF_TARGET_REJECT IP6_NF_TARGET_REJECT; do
+      enable_config "$defconfig" "CONFIG_${ipset_cfg}=y"
+    done
+    set_config_value "$defconfig" "CONFIG_IP_SET_MAX=$IPSET_MAX"
+  fi
+
+  # ---- Qdisc / 流量控制：只增加编译能力，FQ/FQ_CODEL/WireGuard 基线已是 y；仍需系统用 tc/netlink 挂载才生效 ----
+  if [ "$ENABLE_QDISC" = 1 ]; then
+    local qdisc_cfg
+    for qdisc_cfg in NET_SCH_FQ NET_SCH_FQ_CODEL NET_SCH_CAKE NET_ACT_CONNMARK \
+      IP_NF_TARGET_TTL IP6_NF_TARGET_HL IP6_NF_MATCH_HL WIREGUARD; do
+      enable_config "$defconfig" "CONFIG_${qdisc_cfg}=y"
+    done
+  fi
+
   # 构建信息 (供工作流生成 release notes)
   {
     echo "KSU_REPO=$KSU_REPO"
@@ -815,6 +943,12 @@ stage_defconfig() {
     echo "LZ4KDS_ZRAM_BUILTIN=$([ "$ENABLE_LZ4KDS" = 1 ] && echo y || echo baseline-module)"
     echo "LZ4KDS_SDDC=$([ "$ENABLE_LZ4KDS" = 1 ] && echo y || echo disabled)"
     echo "LZ4KDS_MODULE_SHADOW=$([ "$ENABLE_LZ4KDS" = 1 ] && echo zram,zsmalloc,lzo,lzo_rle || echo disabled)"
+    echo "BBRV3=$([ "$ENABLE_BBRV3" = 1 ] && echo enabled || echo disabled)"
+    echo "BBRV3_DEFAULT=$([ "$BBRV3_DEFAULT" = 1 ] && echo bbr3 || echo baseline)"
+    echo "BBRV3_PATCH_SHA256=${BBRV3_PATCH_SHA256}"
+    echo "IPSET=$([ "$ENABLE_IPSET" = 1 ] && echo enabled || echo disabled)"
+    echo "IPSET_MAX=$([ "$ENABLE_IPSET" = 1 ] && echo "$IPSET_MAX" || echo n/a)"
+    echo "QDISC_EXTENSIONS=$([ "$ENABLE_QDISC" = 1 ] && echo enabled || echo disabled)"
   } > "$GKI_ROOT/ci-build-info.env"
   ok "构建信息已写入: $GKI_ROOT/ci-build-info.env"
 }
@@ -834,6 +968,7 @@ stage_ksu
 [ "$ENABLE_ADIOS" = 1 ]   && stage_adios
 [ "$ENABLE_UNICODE" = 1 ] && stage_unicode_bypass
 [ "$ENABLE_LZ4KDS" = 1 ]  && stage_lz4kds
+stage_networking
 stage_defconfig
 
 REJ_LIST="$(find "$COMMON" -name '*.rej' | sort || true)"
@@ -857,6 +992,9 @@ log "KSU 形态 : Built-In (CONFIG_KSU=y), 钩子方式由 BakaSU Kconfig choice
 [ "$ENABLE_ADIOS" = 1 ]   && log "ADIOS    : third_party/adios (默认调度器=adios, 锁定=$ADIOS_LOCK)"
 [ "$ENABLE_UNICODE" = 1 ] && log "Unicode  : third_party/unicode_bypass (零宽字符绕过修复)"
 [ "$ENABLE_LZ4KDS" = 1 ]  && log "LZ4KDS   : third_party/lz4kds (crystal_hybridswap 私有 zram 内建, 默认 lz4kds + SDDC, 厂商同名模块静默跳过)"
+[ "$ENABLE_BBRV3" = 1 ] && log "BBRv3    : third_party/networking/bbrv3 (ACK 6.6.$BBRV3_BASELINE_SUBLEVEL 重基线补丁, 默认选择=$([ "$BBRV3_DEFAULT" = 1 ] && echo bbr3 || echo baseline))"
+[ "$ENABLE_IPSET" = 1 ] && log "IPSet    : 内核集合类型已编入 (max_sets=$IPSET_MAX)"
+[ "$ENABLE_QDISC" = 1 ] && log "Qdisc    : CAKE/connmark/TTL/HopLimit 内核支持已编入 (策略由用户态挂载)"
 log "内核树改动: $(git -C "$COMMON" status --porcelain | wc -l) 个文件"
 log "========================================="
-ok "BakaSU (Built-In 内建) + fusebpf + SUSFS + ADIOS + Unicode + LZ4KDS + SDDC 集成完成"
+ok "BakaSU (Built-In 内建) + fusebpf + SUSFS + ADIOS + Unicode + LZ4KDS + SDDC + BBRv3/IPSet/Qdisc 集成完成"
