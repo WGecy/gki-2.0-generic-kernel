@@ -7,7 +7,7 @@
 - **版本串**：`6.6.165-android15-8[-后缀]-4k`。`-android15-8` 是 KMI generation，`-4k` 是页大小。
 - **发布状态**：已升级到 `6.6.165` 并完成重适配、GitHub Actions 编译及实机只读验证：7 个补丁在固定 ACK tip 上全量 `git am` 通过，宿主 LZ4KD 回归通过（1231 次普通往返 + 400 次 DELTA 往返，0 失败），CI 产出的 `6.6.165-android15-8-Elysia-V2-4k` 已在 Redmi miro（`24122RKC7C`）运行，确认 BakaSU、SUSFS、ADIOS、LZ4KDS+SDDC 生效及 fusebpf v3 符号就绪。完整启动日志仍有厂商驱动警告；Unicode 绕过尚无只读用户态行为测试，长稳/QEMU 回归待专项补做。
   Root 组件可能伪装 `uname -r`；实机真实版本以 `/proc/version` 或 dmesg 的 `Linux version ...` 为准。
-  **网络增强（BBRv3/Qdisc）是后续新增移植，已做补丁重基线、集成脚本与 CI 断言；本地尚无 ARM64 完整编译/真机网络回归结果，不能把上段历史验证视为包含该新增项。**
+  **网络增强现仅保留 BBRv3**：已通过 GitHub Actions 完整编译和产物校验，并在 miro 实机确认默认拥塞控制为 `bbr3`、活动 TCP 使用 BBRv3；尚未做弱网吞吐/时延/功耗基准。其它队列或流量控制扩展不属于本项目集成范围。
 
 ## 内核特性
 
@@ -20,7 +20,6 @@
 | Unicode 绕过 | UTF-8 归一化不再忽略零宽字符，避免用零宽字符绕过路径隐藏。 |
 | LZ4KDS + SDDC | 内建私有 `crystal_hybridswap` zram，默认 `lz4kds`；SDDC 对相似页使用 `REF / ALIAS / DELTA` 去重。 |
 | BBRv3 | 第三方实验性 backport（13 个文件，新增 `tcp_bbr3.c`）；默认编入并选为 TCP 默认拥塞控制，`--no-bbrv3` 完全跳过，`--no-bbrv3-default` 仅编入不改默认。只影响本机发送端 TCP。 |
-| Qdisc / tc 扩展 | 新增内建 CAKE、connmark action、IPv4 TTL / IPv6 HopLimit 目标与匹配；FQ/FQ_CODEL/WireGuard 基线已有。只编译能力，不自动挂 qdisc；`--no-qdisc` 跳过。 |
 
 ### zram 说明
 
@@ -33,14 +32,13 @@
 
 - **BBRv3**：源自 [`WildKernels/kernel_patches`](https://github.com/WildKernels/kernel_patches) 的 `common/bbrv3/0001-net-tcp-backport-BBRv3-to-android15-6.6.patch`，上游 `main` 审查点 `b261b9ed`。本仓库内置的是按 ACK `24ed9ed6` 重基线的干净补丁，构建时不再联网克隆外部补丁；原补丁和本地补丁的 SHA-256、逐字节一致性核对记在 [`third_party/networking/README.md`](third_party/networking/README.md)。脚本校验补丁哈希和 `SUBLEVEL=165`，`git apply` 失败即终止，不再依赖模糊匹配，也不静默回退到 BBRv1。
 - **默认行为与风险**：默认启用 BBRv3 并设为默认拥塞控制（等价参考仓库 `use_networking=true` 的 BBR 部分）；它是第三方实验性 backport，改到核心 TCP 代码和字段，不只是新增一个可选模块。稳妥试用可在干净内核树用 `--no-bbrv3-default` 只编入后运行时选择，或用 `--no-bbrv3` 完全跳过。仅在发送端生效：主要影响本机上传、作为服务端等 TCP；不加速远端下载，不控制热点转发。
-- **Qdisc**：只启用内核已有 FQ、FQ_CODEL、CAKE、connmark、TTL/HopLimit、WireGuard 能力。FQ/FQ_CODEL/WireGuard 在固定 ACK 配置中已是 `=y`；新增主要是 CAKE 等。只编译不会改变系统 qdisc，仍需 `tc`/netlink 选择与配置；CAKE 整形还需正确带宽，错误设置可能降吞吐。
-- **CIFS 未移植**：本次范围为 BBRv3 / Qdisc；IPSet 已完整移除，CIFS 保持未移植，`CONFIG_CIFS` 保持基线状态。
+- **范围**：网络增强只保留 BBRv3。其它 IP set、队列调度、流量控制扩展和 CIFS 均未纳入本仓库的集成范围，相关 Kconfig/内核源码不再由集成脚本改动，保持固定 ACK 基线原状。
 
 ## 构建与产物
 
 工具链为 clang/lld 19，`ARCH=arm64 LLVM=1`；CI 在构建期把特性集成到上游 `common/` 工作树，本仓库不提交内核源码树。
 
-- `.github/workflows/build.yml`：可调用构建流程。依次校验输入、运行宿主 LZ4KD 回归、拉取基线并应用 7 个补丁、集成特性（含 BBRv3 补丁与 Qdisc 配置）、断言 `olddefconfig` 后 `out/.config` 的 BBRv3 默认算法与网络选项、编译 `Image`、校验 `bbr3_main`/`cake_qdisc_ops`/`act_connmark_ops` 等链接符号及其它产物、打 AnyKernel3 包，并仅上传该可刷包。
+- `.github/workflows/build.yml`：可调用构建流程。依次校验输入、运行宿主 LZ4KD 回归、拉取基线并应用 7 个补丁、集成特性（含 BBRv3 补丁与默认算法配置）、断言 `olddefconfig` 后 `out/.config` 的 `CONFIG_TCP_CONG_BBR3=y`、`CONFIG_DEFAULT_BBR3=y` 及 `CONFIG_DEFAULT_TCP_CONG="bbr3"`、编译 `Image`、校验 `bbr3_main` 链接符号及其它产物、打 AnyKernel3 包，并仅上传该可刷包。
 - `.github/workflows/kernel-android15-6-6.yml`：手动触发入口，读取 `data/android15/6.6.json` 生成矩阵。输入 `ksu_branch`、`susfs_branch`、`adios_lock`（`off|cpq|all`）、`custom_suffix`、`build_time` 均先经白名单校验。
 - Actions artifact：仅 `android15-6.6.165-2026-12-AnyKernel3.zip`，通过 `upload-artifact@v7` 的 `archive: false` 原始单文件直传，下载得到的 zip 本身就是可刷入的 AnyKernel3 包，不再额外套归档，也不再上传 `kernel-6.6.165-2026-12-android15.zip` 全套文件。`Image`、`kernel.release`、`build-info.txt` 只在构建机生成，用于校验与排障，不随 artifact 发布。
 - 本地脚本：`scripts/build.sh` 封装 `Image` 编译，`pack-boot.sh <stock boot.img> <Image> <out.img>` 用于重打包；日常发布以 CI 产物为准。
@@ -54,13 +52,13 @@
 
 BakaSU 管理器主页的版本信息直接显示内核的 `KSU_VERSION_FULL`，管理器不会自行追加项目名。BakaSU `kernel/Kconfig` 的 `KSU_FULL_NAME_FORMAT` 说明该值在管理器 Version 中显示，支持 `%TAG_NAME%`、`%COMMIT_SHA%`、`%REPO_NAME%`、`%BRANCH_NAME%`、`%KSU_VERSION%`；`kernel/Kbuild` 将 `%REPO_NAME%` 固定为 `BakaSU`。上游默认格式 `%TAG_NAME%-%COMMIT_SHA%` 只产生 `v1.0.0-7b2d0aae`；本仓库现显式设置 `%TAG_NAME%-%COMMIT_SHA%@%REPO_NAME%`，因此下次构建的管理器版本应为 `v1.0.0-7b2d0aae@BakaSU`（当前 BakaSU main 提交 `7b2d0aae`、版本码 `35351` 为例）。该设置只影响显示串，不改变驱动版本码或 UAPI；此前 LKM 若显示 `@BakaSU`，应是该 LKM 的构建采用了品牌化自定义格式；当前检查到的 BakaSU 上游默认值本身不带后缀。
 
-`scripts/ci-integrate.sh` 按 BakaSU → fusebpf → SUSFS → ADIOS → Unicode → LZ4KDS+SDDC → 网络增强(BBRv3 补丁；Qdisc 配置在 defconfig 阶段写入) → defconfig 执行；补丁失败即停并保留 rejects，各阶段用源码标记和最终配置/产物断言防静默降级。网络开关默认全开，可独立用 `--no-bbrv3`、`--no-bbrv3-default`、`--no-qdisc` 控制。
+`scripts/ci-integrate.sh` 按 BakaSU → fusebpf → SUSFS → ADIOS → Unicode → LZ4KDS+SDDC → BBRv3 网络增强 → defconfig 执行；补丁失败即停并保留 rejects，各阶段用源码标记和最终配置/产物断言防静默降级。BBRv3 默认启用，可用 `--no-bbrv3` 完全跳过，或 `--no-bbrv3-default` 仅编入而保留基线默认拥塞控制。
 
 脚本会记录首次开关组合到 `$GKI_ROOT/.ci-integrate.state`：同一组合可重跑，切换 `--no-*` 需要全新内核树。`--no-lz4kds`（兼容 `--no-lz4kd`）仅在干净树跳过私有驱动。旧 `third_party/lz4kd/` 与用户态切换模块已移除；历史提交 `fb7cbf2` 仅作归档，不建议作为生产回退。
 
 ## 注意
 
 - 私有 zram 与 hybridswap 策略属实验性功能；CI 通过不等于长期稳定性。
-- BBRv3 是来自第三方社区回移的实验性算法（IETF 草案状态仍为 Experimental），涉及核心 TCP 行为与部分结构字段；首次带网络增强的构建仍需观察 Actions 编译结果，刷入前备份 stock boot，KMI/模块稳定性与弱网吞吐、时延、公平性、功耗必须实机验证。Qdisc 的编译支持不等于已配置生效。
+- BBRv3 是来自第三方社区回移的实验性算法（IETF 草案状态仍为 Experimental），涉及核心 TCP 行为与部分结构字段；当前已通过 CI 完整编译、产物校验，并在实机确认默认 `bbr3` 与活动连接使用，但弱网吞吐、时延、公平性、功耗和长稳仍需专项验证，测试前备份 stock boot。
 - 通用补丁绕过 vermagic/CRC 以加载厂商模块，存在 KMI 不匹配风险；不应视为官方 GKI 认证。
 - KernelSU/SUSFS 等第三方组件请遵守各自许可；内核源码主要为 GPL-2.0，见 [LICENSE](LICENSE)。

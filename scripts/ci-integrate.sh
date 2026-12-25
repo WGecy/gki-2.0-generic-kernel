@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-#  GKI 2.0 内核集成脚本 —— BakaSU + fusebpf + SUSFS + ADIOS + Unicode 绕过 + LZ4KDS + SDDC + BBRv3/Qdisc
+#  GKI 2.0 内核集成脚本 —— BakaSU + fusebpf + SUSFS + ADIOS + Unicode 绕过 + LZ4KDS + SDDC + BBRv3
 # ----------------------------------------------------------------------------
 #  在 "$GKI_ROOT/common" (ACK 基线 + patches/*.patch 已 git am 到位的内核树) 之上:
 #    1. 集成 BakaSU (KernelSU, Built-In 内建 CONFIG_KSU=y): drivers/kernelsu 符号链接 + Makefile/Kconfig
@@ -13,8 +13,8 @@
 #       的 crystal_hybridswap, 已迁移到 6.6 ACK; 内建 drivers/block/crystal_hybridswap, 默认 lz4kds,
 #       私有 zcomp 后端提供 LZ4KD 普通/delta 编解码, SDDC 做 REF/ALIAS/DELTA 跨页相似性去重)
 #       并给 kernel/module/main.c 打内建模块静默替代补丁 (厂商 zram.ko/zsmalloc.ko 加载返回成功但不加载)
-#    7. 移植网络增强: 应用按 ACK 6.6.165 重基线的 BBRv3 backport (third_party/networking/bbrv3)，
-#       并写入 Qdisc(CAKE/connmark/TTL/HopLimit) 配置。只编译内核能力，不自动挂载 Qdisc 或改变运行时策略
+#    7. 移植网络增强: 仅应用按 ACK 6.6.165 重基线的 BBRv3 backport (third_party/networking/bbrv3)，
+#       并写入 BBRv3 相关 defconfig；不引入其它网络扩展
 #    8. 写入 KSU / SUSFS / ADIOS / Unicode / LZ4KDS / 网络增强 的 defconfig 配置项 (fusebpf 无配置项, 无条件生效);
 #       LZ4KDS 启用时关闭通用 zram, 内建 crystal_hybridswap + zsmalloc, 只编译 Image 默认算法 lz4kds 也能生效
 #  同一开关组合可重跑: 会更新 KernelSU/SUSFS 源码并跳过已应用补丁。
@@ -55,7 +55,6 @@
 #    --no-lz4kd            兼容旧参数名, 等同 --no-lz4kds
 #    --no-bbrv3            跳过 BBRv3 补丁及 TCP_CONG_BBR3 配置 (第三方实验性 backport, 默认启用)
 #    --no-bbrv3-default    仅编入 BBRv3 但不改默认拥塞控制 (默认设为 bbr3; 可与 --no-bbrv3 同用)
-#    --no-qdisc            跳过 CAKE/connmark/TTL/HopLimit 等 Qdisc 扩展配置 (默认启用; FQ/FQ_CODEL/WireGuard 基线已有)
 #    --adios-lock MODE     ADIOS 运行时切换拦截: off|cpq|all (默认 off)
 #                          注意: 只影响"拦截", 不影响默认调度器 —— 只要没加 --no-adios,
 #                          elevator_get_default() 都会被改成 adios
@@ -86,7 +85,6 @@ ENABLE_UNICODE=1
 ENABLE_LZ4KDS=1
 ENABLE_BBRV3=1
 BBRV3_DEFAULT=1
-ENABLE_QDISC=1
 
 # 补丁文件名刻意与上传的 fusebpf-fix.zip 内保持一字不差:
 # 拿到新补丁时直接覆盖这两个目录即可, 不需要再改名或改动本脚本。
@@ -128,7 +126,6 @@ while [ $# -gt 0 ]; do
     --no-lz4kd)        ENABLE_LZ4KDS=0; shift ;;
     --no-bbrv3)        ENABLE_BBRV3=0; shift ;;
     --no-bbrv3-default) BBRV3_DEFAULT=0; shift ;;
-    --no-qdisc)        ENABLE_QDISC=0; shift ;;
     --adios-lock)      ADIOS_LOCK="${2:?}"; shift 2 ;;
     --adios-lock=*)    ADIOS_LOCK="${1#*=}"; shift ;;
     --no-adios-lock)   ADIOS_LOCK="off"; shift ;;
@@ -146,7 +143,7 @@ COMMON="$GKI_ROOT/common"
 # 选项只在全新树上可靠生效。同一开关组合允许重跑（补丁阶段支持跳过已应用
 # hunk），但把 --no-lz4kds 等切回默认并不会自动撤销已拷贝的驱动/补丁/配置，
 # 所以必须显式拒绝配置漂移，而不是留下混合内核树。
-INTEGRATION_STATE="v4 fusebpf=$ENABLE_FUSEBPF susfs=$ENABLE_SUSFS adios=$ENABLE_ADIOS unicode=$ENABLE_UNICODE lz4kds=$ENABLE_LZ4KDS bbrv3=$ENABLE_BBRV3 bbrv3_default=$BBRV3_DEFAULT qdisc=$ENABLE_QDISC"
+INTEGRATION_STATE="v5 fusebpf=$ENABLE_FUSEBPF susfs=$ENABLE_SUSFS adios=$ENABLE_ADIOS unicode=$ENABLE_UNICODE lz4kds=$ENABLE_LZ4KDS bbrv3=$ENABLE_BBRV3 bbrv3_default=$BBRV3_DEFAULT"
 STATE_FILE="$GKI_ROOT/.ci-integrate.state"
 if [ -f "$STATE_FILE" ]; then
   PREV_STATE="$(cat "$STATE_FILE")"
@@ -168,7 +165,6 @@ log "KernelSU   : $KSU_REPO @ $KSU_BRANCH"
 [ "$ENABLE_UNICODE" = 1 ] && log "Unicode    : third_party/unicode_bypass (零宽字符绕过修复)"
 [ "$ENABLE_LZ4KDS" = 1 ]  && log "LZ4KDS+SDDC: third_party/lz4kds (crystal_hybridswap 私有 zram 内建, 默认 lz4kds, 模块静默替代)"
 [ "$ENABLE_BBRV3" = 1 ] && log "BBRv3      : third_party/networking/bbrv3 (重基线补丁, 默认选择=$BBRV3_DEFAULT)"
-[ "$ENABLE_QDISC" = 1 ] && log "Qdisc      : CAKE/connmark/TTL/HopLimit 编入能力 (运行时需用户态挂载策略)"
 
 # ============================================================================
 #  通用小工具
@@ -702,13 +698,13 @@ stage_lz4kds() {
   ok "LZ4KDS + SDDC 集成完成 (内建 crystal_hybridswap + zsmalloc, 默认 lz4kds, 同名厂商模块静默跳过)"
 }
 # ============================================================================
-#  7. BBRv3 + Qdisc 网络增强
+#  7. BBRv3 网络增强
 # ============================================================================
 # BBRv3 内核代码来自 third_party/networking/bbrv3 的固定补丁，不在构建时联网追上游。
 # 补丁已按本地 ACK 6.6.165 基线 (24ed9ed6) 重基线，git apply --check 应无 fuzz 通过；
 # 若以后升级 ACK 月更/LTS 后失败，应重新审查并重基补丁，绝不能静默回退或忽略 hunk。
 stage_networking() {
-  log "=========== [7/8] 移植 BBRv3 / Qdisc ==========="
+  log "=========== [7/8] 移植 BBRv3 ==========="
 
   if [ "$ENABLE_BBRV3" = 1 ]; then
     local src="$WORKSPACE/third_party/networking/bbrv3"
@@ -745,19 +741,13 @@ stage_networking() {
   else
     log "BBRv3  : 已按 --no-bbrv3 跳过"
   fi
-
-  if [ "$ENABLE_QDISC" = 1 ]; then
-    log "Qdisc  : 由 defconfig 阶段编入 CAKE/connmark/TTL/HopLimit 支持"
-  else
-    log "Qdisc  : 已按 --no-qdisc 跳过"
-  fi
 }
 
 # ============================================================================
 #  8. defconfig 配置项
 # ============================================================================
 stage_defconfig() {
-  log "=========== [8/8] 写入 defconfig (KSU / SUSFS / ADIOS / Unicode / LZ4KDS / BBRv3 / Qdisc) ==========="
+  log "=========== [8/8] 写入 defconfig (KSU / SUSFS / ADIOS / Unicode / LZ4KDS / BBRv3) ==========="
   local defconfig="$COMMON/arch/arm64/configs/gki_defconfig"
   [ -f "$defconfig" ] || die "defconfig 不存在: $defconfig"
 
@@ -868,15 +858,6 @@ stage_defconfig() {
     fi
   fi
 
-  # ---- Qdisc / 流量控制：只增加编译能力，FQ/FQ_CODEL/WireGuard 基线已是 y；仍需系统用 tc/netlink 挂载才生效 ----
-  if [ "$ENABLE_QDISC" = 1 ]; then
-    local qdisc_cfg
-    for qdisc_cfg in NET_SCH_FQ NET_SCH_FQ_CODEL NET_SCH_CAKE NET_ACT_CONNMARK \
-      IP_NF_TARGET_TTL IP6_NF_TARGET_HL IP6_NF_MATCH_HL WIREGUARD; do
-      enable_config "$defconfig" "CONFIG_${qdisc_cfg}=y"
-    done
-  fi
-
   # 构建信息 (供工作流生成 release notes)
   {
     echo "KSU_REPO=$KSU_REPO"
@@ -907,7 +888,6 @@ stage_defconfig() {
     echo "BBRV3=$([ "$ENABLE_BBRV3" = 1 ] && echo enabled || echo disabled)"
     echo "BBRV3_DEFAULT=$([ "$BBRV3_DEFAULT" = 1 ] && echo bbr3 || echo baseline)"
     echo "BBRV3_PATCH_SHA256=${BBRV3_PATCH_SHA256}"
-    echo "QDISC_EXTENSIONS=$([ "$ENABLE_QDISC" = 1 ] && echo enabled || echo disabled)"
   } > "$GKI_ROOT/ci-build-info.env"
   ok "构建信息已写入: $GKI_ROOT/ci-build-info.env"
 }
@@ -952,7 +932,6 @@ log "KSU 形态 : Built-In (CONFIG_KSU=y), 钩子方式由 BakaSU Kconfig choice
 [ "$ENABLE_UNICODE" = 1 ] && log "Unicode  : third_party/unicode_bypass (零宽字符绕过修复)"
 [ "$ENABLE_LZ4KDS" = 1 ]  && log "LZ4KDS   : third_party/lz4kds (crystal_hybridswap 私有 zram 内建, 默认 lz4kds + SDDC, 厂商同名模块静默跳过)"
 [ "$ENABLE_BBRV3" = 1 ] && log "BBRv3    : third_party/networking/bbrv3 (ACK 6.6.$BBRV3_BASELINE_SUBLEVEL 重基线补丁, 默认选择=$([ "$BBRV3_DEFAULT" = 1 ] && echo bbr3 || echo baseline))"
-[ "$ENABLE_QDISC" = 1 ] && log "Qdisc    : CAKE/connmark/TTL/HopLimit 内核支持已编入 (策略由用户态挂载)"
 log "内核树改动: $(git -C "$COMMON" status --porcelain | wc -l) 个文件"
 log "========================================="
-ok "BakaSU (Built-In 内建) + fusebpf + SUSFS + ADIOS + Unicode + LZ4KDS + SDDC + BBRv3/Qdisc 集成完成"
+ok "BakaSU (Built-In 内建) + fusebpf + SUSFS + ADIOS + Unicode + LZ4KDS + SDDC + BBRv3 集成完成"
