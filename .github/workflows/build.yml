@@ -68,6 +68,7 @@ env:
   BUILD_TOOLS_REPO: https://android.googlesource.com/kernel/prebuilts/build-tools
   TOOLCHAIN_COMMIT: b46264b70e3cdf70d08c9ae2df6ea3002b242ebc
   LLVM_BIN: /usr/lib/llvm-19/bin
+  CCACHE_DIR: ${{ github.workspace }}/gki-kernel/ccache
 
 jobs:
   build-kernel:
@@ -219,7 +220,6 @@ jobs:
             echo "PATH=$LLVM_BIN:$GKI_ROOT/kbt/linux-x86/bin:$PATH"
             echo "LD_LIBRARY_PATH=$GKI_ROOT/kbt/linux-x86/lib64"
             echo "CLANG_AUTOFDO_PROFILE=$GKI_ROOT/common/android/gki/aarch64/afdo/kernel.afdo"
-            echo "CCACHE_DIR=$GKI_ROOT/ccache"
             echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
           } >> "$GITHUB_ENV"
           mkdir -p "$CCACHE_DIR"
