@@ -9,7 +9,11 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 # MinGW's long is 32-bit while the target is LP64 ARM64; use the 64-bit ctz
 # spelling on every host so the harness tests the intended scalar semantics.
-"$CC" -std=gnu11 -O2 -Wall -Wextra \
+CFLAGS=(-std=gnu11 -O2 -Wall -Wextra)
+if [ "${SANITIZE:-0}" = 1 ]; then
+  CFLAGS=(-std=gnu11 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-omit-frame-pointer)
+fi
+"$CC" "${CFLAGS[@]}" \
   -D__builtin_ctzl=__builtin_ctzll \
   -include "$ROOT/tests/host/include/host_compat.h" \
   -I "$ROOT/tests/host/include" -I "$SRC" \

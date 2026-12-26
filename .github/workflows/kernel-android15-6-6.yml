@@ -2,7 +2,7 @@
 #  GKI 2.0 内核构建 - Android 15 (6.6)
 # ----------------------------------------------------------------------------
 #  手动触发: 读取 data/<android>/<kernel>.json 的 entries 生成矩阵,
-#  逐个调用 .github/workflows/build.yml 编译内核 (仅编译, 不打包/不发布)。
+#  逐个调用 .github/workflows/build.yml 编译内核并打包、上传 AnyKernel3 artifact。
 # ============================================================================
 name: GKI 2.0 内核构建 - Android 15 (6.6)
 
@@ -42,6 +42,10 @@ on:
         default: 'N'
         type: string
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   prepare-matrix:
     name: 读取构建矩阵
@@ -75,7 +79,6 @@ jobs:
       matrix:
         include: ${{ fromJson(needs.prepare-matrix.outputs.matrix) }}
     uses: ./.github/workflows/build.yml
-    secrets: inherit
     with:
       android_version: ${{ matrix.android_version }}
       kernel_version: ${{ matrix.kernel_version }}

@@ -123,16 +123,6 @@ inline static uint_fast32_t hash64_5b(const uint8_t *r, uint32_t shift)
 	return hash64v_5b(read8_at(r), shift);
 }
 
-inline static void while_lt_copy_x(
-	uint8_t *dst,
-	const uint8_t *src,
-	const uint8_t *dst_end,
-	const size_t copy_min)
-{
-	for (; dst < dst_end; dst += copy_min, src += copy_min)
-		m_copy(dst, src, copy_min);
-}
-
 inline static void copy_x_while_lt(
 	uint8_t *dst,
 	const uint8_t *src,
@@ -173,16 +163,6 @@ inline static void copy_2x_as_x2_while_lt(
 	copy_2x(dst, src, copy_min);
 	while (dst + (copy_min << 1) < dst_end)
 		copy_2x(dst += (copy_min << 1), src += (copy_min << 1), copy_min);
-}
-
-inline static void while_lt_copy_2x_as_x2(
-	uint8_t *dst,
-	const uint8_t *src,
-	const uint8_t *dst_end,
-	const size_t copy_min)
-{
-	for (; dst < dst_end; dst += (copy_min << 1), src += (copy_min << 1))
-		copy_2x(dst, src, copy_min);
 }
 
 #endif /* _LZ4KD_PRIVATE_H */

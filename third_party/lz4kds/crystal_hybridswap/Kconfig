@@ -68,7 +68,7 @@ config CRYSTAL_HYBRIDSWAP_ERM_AVAIL_BUFFER_DEFAULT_ON
 	  ABI values.
 
 config CRYSTAL_HYBRIDSWAP_ZRAM_WRITEBACK
-	bool "zram writeback support for Crystal Hybridswap"
+	bool
 	depends on CRYSTAL_HYBRIDSWAP
 	default y
 	help

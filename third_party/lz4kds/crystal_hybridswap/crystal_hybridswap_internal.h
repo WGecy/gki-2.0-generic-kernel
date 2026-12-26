@@ -24,6 +24,23 @@
 
 struct zs_pool;
 
+/* All callers maintain non-negative statistics; non-positive updates are no-ops. */
+static inline void crystal_atomic64_update_max(atomic64_t *max, s64 value)
+{
+	s64 old;
+
+	if (value <= 0)
+		return;
+	old = atomic64_read(max);
+	while (old < value) {
+		s64 previous = atomic64_cmpxchg(max, old, value);
+
+		if (previous == old)
+			break;
+		old = previous;
+	}
+}
+
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 4, 0)
 static inline unsigned int zs_lookup_class_index(struct zs_pool *pool, unsigned int size)
 {

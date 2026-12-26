@@ -117,20 +117,12 @@ static void out_repeat_slow(
 	uint_fast32_t offset,
 	uint8_t *out_at,
 	const uint8_t *out_from,
-	const uint8_t *const out_copy_end,
-	const uint8_t *const out_safe_end)
+	const uint8_t *const out_copy_end)
 {
-	if (offset > 1 && out_copy_end <= out_safe_end) {
+	if (offset == 1)
+		m_set(out_at, *out_from, r_bytes_max);
+	else
 		out_repeat_overlap(offset, out_at, out_from, out_copy_end);
-	} else {
-		if (offset == 1) {
-			m_set(out_at, *out_from, r_bytes_max);
-		} else {
-			do
-				*out_at++ = *out_from++;
-			while (out_at < out_copy_end);
-		}
-	}
 }
 
 static int decode(
@@ -184,7 +176,7 @@ static int decode(
 		} else {
 			/* Small-offset repeats use the non-overlapping expansion below. */
 			out_repeat_slow(r_bytes_max, offset, out_at, out_from,
-				out_copy_end, out_safe_end);
+				out_copy_end);
 		}
 		out_at = out_copy_end;
 	}

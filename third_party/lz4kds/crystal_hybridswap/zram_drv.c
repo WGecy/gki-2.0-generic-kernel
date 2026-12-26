@@ -762,23 +762,6 @@ void update_used_max(struct zram *zram,
 
 /* crystal_sddc_zram_memory_limit_ok 实现已归位 sddc/crystal_sddc.c */
 
-static void zram_atomic64_update_max(atomic64_t *max, s64 val)
-{
-	s64 old;
-
-	if (val <= 0)
-		return;
-
-	old = atomic64_read(max);
-	while (old < val) {
-		s64 prev = atomic64_cmpxchg(max, old, val);
-
-		if (prev == old)
-			break;
-		old = prev;
-	}
-}
-
 static s64 zram_dev_id(struct zram *zram)
 {
 	if (!zram || !zram->disk)
@@ -1759,7 +1742,7 @@ static void zram_record_zms_io(struct zram *zram, u32 index,
 		atomic64_add(io->read_ios,
 			     &zram->stats.bd_read_sync_ios);
 		atomic64_add(ns_s64, &zram->stats.bd_read_total_ns);
-		zram_atomic64_update_max(&zram->stats.bd_read_max_ns,
+		crystal_atomic64_update_max(&zram->stats.bd_read_max_ns,
 					  zram_ns_to_s64(io->read_max_latency_ns));
 		atomic64_set(&zram->stats.bd_read_last_ret,
 			     io->read_last_ret);
@@ -1791,7 +1774,7 @@ static void zram_record_zms_io(struct zram *zram, u32 index,
 		ns_s64 = zram_ns_to_s64(io->write_total_latency_ns);
 		atomic64_add(io->write_ios, &zram->stats.bd_write_ios);
 		atomic64_add(ns_s64, &zram->stats.bd_write_total_ns);
-		zram_atomic64_update_max(&zram->stats.bd_write_max_ns,
+		crystal_atomic64_update_max(&zram->stats.bd_write_max_ns,
 					  zram_ns_to_s64(io->write_max_latency_ns));
 		atomic64_set(&zram->stats.bd_write_last_ret,
 			     io->write_last_ret);
@@ -4948,7 +4931,7 @@ release_init_lock:
 		atomic64_add(snapshot_mismatch,
 			&zram->stats.batchin_snapshot_mismatch);
 		atomic64_add(delta_s64, &zram->stats.batchin_total_ns);
-		zram_atomic64_update_max(&zram->stats.batchin_max_ns, delta_s64);
+		crystal_atomic64_update_max(&zram->stats.batchin_max_ns, delta_s64);
 		atomic64_set(&zram->stats.batchin_last_ret, final_ret);
 		if (final_ret == -ENODATA)
 			atomic64_inc(&zram->stats.batchin_no_data);

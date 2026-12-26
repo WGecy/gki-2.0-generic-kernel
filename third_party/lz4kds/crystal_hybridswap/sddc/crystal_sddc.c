@@ -725,19 +725,6 @@ static void crystal_sddc_manager_wait_idle(struct crystal_sddc *sddc)
 	}
 }
 
-static void crystal_sddc_atomic64_update_max(atomic64_t *value, s64 candidate)
-{
-	s64 old = atomic64_read(value);
-
-	while (old < candidate) {
-		s64 previous = atomic64_cmpxchg(value, old, candidate);
-
-		if (previous == old)
-			break;
-		old = previous;
-	}
-}
-
 static const char *crystal_sddc_native_wb_disk_name(struct crystal_sddc *sddc)
 {
 	if (!sddc || !sddc->zram || !sddc->zram->disk)
@@ -2294,30 +2281,18 @@ static bool crystal_sddc_try_convert(struct crystal_sddc *sddc,
 
 		if (ranked[i].match_bytes < CRYSTAL_SDDC_SIMILARITY_MIN)
 			break;
-		if (crystal_sddc_try_sample(sddc, target, target_data,
-				&ranked[i], workspace, &delta_tried,
-				&delta_hit)) {
-			if (delta_tried) {
-				atomic64_inc(&sddc->stats.delta_matches);
-				crystal_sddc_atomic64_update_max(
-					&sddc->stats.delta_match_bytes_max,
-					ranked[i].match_bytes);
-				atomic64_inc(&sddc->stats.delta_attempts);
-			}
-			if (delta_hit)
-				atomic64_inc(&sddc->stats.delta_hits);
-			converted = true;
-			goto out;
-		}
+		converted = crystal_sddc_try_sample(sddc, target, target_data,
+				&ranked[i], workspace, &delta_tried, &delta_hit);
 		if (delta_tried) {
 			atomic64_inc(&sddc->stats.delta_matches);
-			crystal_sddc_atomic64_update_max(
-				&sddc->stats.delta_match_bytes_max,
+			crystal_atomic64_update_max(&sddc->stats.delta_match_bytes_max,
 				ranked[i].match_bytes);
 			atomic64_inc(&sddc->stats.delta_attempts);
-			if (delta_hit)
-				atomic64_inc(&sddc->stats.delta_hits);
 		}
+		if (delta_hit)
+			atomic64_inc(&sddc->stats.delta_hits);
+		if (converted)
+			goto out;
 	}
 
 out:
@@ -2336,7 +2311,7 @@ static bool crystal_sddc_observe_mark_locked(struct crystal_sddc *sddc,
 	}
 
 	sddc->pending++;
-	crystal_sddc_atomic64_update_max(&sddc->stats.pending_max,
+	crystal_atomic64_update_max(&sddc->stats.pending_max,
 			sddc->pending);
 	return true;
 }

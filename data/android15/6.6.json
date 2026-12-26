@@ -1,20 +1,11 @@
 {
-  "baseline": {
-    "repository": "https://android.googlesource.com/kernel/common",
-    "branch": "android15-6.6",
-    "commit": "24ed9ed6cd5a870ca1d9053c5df39830c31aa767",
-    "snapshot": "2026-12",
-    "base_sub_level": "165",
-    "note": "AOSP ACK android15-6.6 分支 tip (2026-12-23)，上游 Makefile 已为 6.6.165；patches/ 中的 7 个补丁均基于该 commit 重适配并验证 git am 全量应用"
-  },
   "entries": [
     {
       "android_version": "android15",
       "kernel_version": "6.6",
       "sub_level": "165",
       "snapshot": "2026-12",
-      "baseline_commit": "24ed9ed6cd5a870ca1d9053c5df39830c31aa767",
-      "patches": "7"
+      "baseline_commit": "24ed9ed6cd5a870ca1d9053c5df39830c31aa767"
     }
   ]
 }

@@ -4,21 +4,23 @@ Date: Tue, 22 Sep 2026 00:47:37 +0800
 Subject: [PATCH 6/7] arm64: gki_defconfig: align monolithic image with Haruhi
  config
 
-D class (ours=m -> Haruhi=y): 81 symbols set to =y (80 effective;
-ZSMALLOC stays m, selected by ZRAM=m, hidden when ZSWAP=n).
+D class: 48 direct =m deletions; retain the other built-in conversions
+for generic-device compatibility.
 A class (Haruhi-only, enabled here): LTO/LTO_CLANG/LTO_CLANG_THIN,
 AUTOFDO_CLANG, CFI_PERMISSIVE, IDLE_PAGE_TRACKING,
 TRANSPARENT_HUGEPAGE_ALWAYS, TMPFS_POSIX_ACL, TMPFS_XATTR,
 RCU_NOCB_CPU_DEFAULT_ALL, TASKS_TRACE_RCU_READ_MB,
 PCIEASPM_POWER_SUPERSAVE, WQ_POWER_EFFICIENT_DEFAULT (13 effective).
-Blocked by deps (not set): OPTPROBES (arm64 has no HAVE_OPTPROBES),
-ZPOOL (only ZSWAP selects it; ZSWAP=n), MODULE_SCMVERSION
-(needs LOCALVERSION_AUTO, kept off for stock vermagic).
+Drop dependency-blocked OPTPROBES and ZPOOL additions; drop redundant
+ZSMALLOC because ci-integrate CRYSTAL_HYBRIDSWAP selects it.
+Disable IKHEADERS to avoid embedding debug headers in the monolithic Image.
+Blocked by deps (not set): MODULE_SCMVERSION (needs LOCALVERSION_AUTO,
+kept off for stock vermagic).
 Mutual exclusions resolved: LTO_NONE, TRANSPARENT_HUGEPAGE_MADVISE,
 PCIEASPM_DEFAULT all off.
 ---
- arch/arm64/configs/gki_defconfig | 148 +++++++++++++++++++++----------
- 1 file changed, 99 insertions(+), 49 deletions(-)
+ arch/arm64/configs/gki_defconfig |  145 +++++++++++++++++++++++++-------------
+ 1 file changed, 96 insertions(+), 49 deletions(-)
 
 diff --git a/arch/arm64/configs/gki_defconfig b/arch/arm64/configs/gki_defconfig
 index ad01716fd..7d301b5b5 100644
@@ -29,7 +31,7 @@ index ad01716fd..7d301b5b5 100644
  CONFIG_IKCONFIG=y
  CONFIG_IKCONFIG_PROC=y
 -CONFIG_IKHEADERS=m
-+CONFIG_IKHEADERS=y
++# CONFIG_IKHEADERS is not set
  CONFIG_UCLAMP_TASK=y
  CONFIG_UCLAMP_BUCKETS_COUNT=20
  CONFIG_CGROUPS=y
@@ -229,7 +231,7 @@ index ad01716fd..7d301b5b5 100644
  CONFIG_VHOST_VSOCK=y
  CONFIG_STAGING=y
  CONFIG_ASHMEM=y
-@@ -796,3 +796,53 @@ CONFIG_KUNIT_TEST=m
+@@ -796,3 +796,50 @@ CONFIG_KUNIT_TEST=m
  CONFIG_KUNIT_EXAMPLE_TEST=m
  # CONFIG_KUNIT_DEFAULT_ENABLED is not set
  # CONFIG_RUNTIME_TESTING_MENU is not set
@@ -265,15 +267,12 @@ index ad01716fd..7d301b5b5 100644
 +CONFIG_USB_XHCI_PCI=y
 +CONFIG_VIRTIO_PCI_LIB=y
 +CONFIG_VIRTIO_PCI_LIB_LEGACY=y
-+CONFIG_ZSMALLOC=y
 +CONFIG_LTO=y
 +CONFIG_LTO_CLANG=y
 +CONFIG_LTO_CLANG_THIN=y
 +CONFIG_AUTOFDO_CLANG=y
 +CONFIG_CFI_PERMISSIVE=y
-+CONFIG_OPTPROBES=y
 +CONFIG_IDLE_PAGE_TRACKING=y
-+CONFIG_ZPOOL=y
 +CONFIG_TRANSPARENT_HUGEPAGE_ALWAYS=y
 +CONFIG_TMPFS_POSIX_ACL=y
 +CONFIG_TMPFS_XATTR=y

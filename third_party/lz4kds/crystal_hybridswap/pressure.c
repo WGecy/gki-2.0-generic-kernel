@@ -57,7 +57,6 @@ ssize_t crystal_hybridswap_swapd_pressure_write(struct kernfs_open_file *of,
 	struct fd efile;
 	unsigned int level;
 	int efd;
-	int ret = 0;
 
 	buf = strim(buf);
 	if (sscanf(buf, "%d %u", &efd, &level) != 2)
@@ -97,7 +96,7 @@ ssize_t crystal_hybridswap_swapd_pressure_write(struct kernfs_open_file *of,
 	}
 	atomic64_inc(&chs.stats.pressure_registered);
 
-	return ret ? ret : nbytes;
+	return nbytes;
 }
 
 int crystal_hybridswap_report_pressure(unsigned int level, const char *reason)

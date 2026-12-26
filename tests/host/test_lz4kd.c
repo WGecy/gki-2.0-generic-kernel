@@ -139,11 +139,16 @@ int main(void)
 		char label[32];
 		fill_periodic(in, PAGE_SIZE, period);
 		snprintf(label, sizeof(label), "repeat-offset-%u", period);
-		failures += ordinary_roundtrip(state, in, out, label, 1);
-		ordinary_ok++;
+		int r = ordinary_roundtrip(state, in, out, label, 1);
+		failures += r;
+		if (!r)
+			ordinary_ok++;
 	}
 	memset(in, 0, PAGE_SIZE);
-	failures += ordinary_roundtrip(state, in, out, "zeros", 1);
+	int zero_result = ordinary_roundtrip(state, in, out, "zeros", 1);
+	failures += zero_result;
+	if (!zero_result)
+		ordinary_ok++;
 	for (unsigned iter = 0; iter < 1200; iter++) {
 		if ((iter % 3) == 0) {
 			fill_periodic(in, PAGE_SIZE, 2 + (iter % 17));
@@ -158,7 +163,10 @@ int main(void)
 					in[i] = in[i % 19];
 			}
 		}
-		failures += ordinary_roundtrip(state, in, out, "fuzz", 0);
+		int r = ordinary_roundtrip(state, in, out, "fuzz", 0);
+		failures += r;
+		if (!r)
+			ordinary_ok++;
 	}
 
 	for (unsigned iter = 0; iter < 400; iter++) {
@@ -184,7 +192,7 @@ int main(void)
 	}
 
 	printf("HOST_LZ4KD_RESULT ordinary_roundtrips=%u delta_roundtrips=%u failures=%d\n",
-	       ordinary_ok + 1201, delta_ok, failures);
+	       ordinary_ok, delta_ok, failures);
 	free(state); free(in); free(out); free(combined); free(decoded); free(ref); free(target);
 	return failures ? 1 : 0;
 }

@@ -1,4 +1,3 @@
-#undef CONFIG_KERNEL_MODE_NEON
 // SPDX-License-Identifier: BSD-3-Clause OR GPL-2.0
 /*
  * Copyright (c) Huawei Technologies Co., Ltd. 2022. All rights reserved.
@@ -112,8 +111,7 @@ static int encode_any2(
 	uint8_t *const out,
 	uint8_t *const out_end, /* ==out_limit for !check_out */
 	const uint_fast32_t nr_log2,
-	const bool check_out,
-	struct crystal_lz4kd_simd *simd)
+	const bool check_out)
 {
 	uint8_t *out_at = out + 1; /* +1 for header */
 	const uint8_t *const in_end_safe = in_end - NR_COPY_MIN;
@@ -143,7 +141,7 @@ static int encode_any2(
 					 in_end, nr_log2, OFF_LOG2);
 		} /* for */
 		utag = (uint_fast32_t)(s - q);
-		r_end = crystal_lz4kd_repeat_end(q, s, in_end_safe, in_end, simd);
+		r_end = crystal_lz4kd_repeat_end(q, s, in_end_safe, in_end);
 		r_bytes_max = (uint_fast32_t)(r_end - (r = repeat_start(q, s, nr0, in1)));
 		if (s + r_bytes_max >= in_end) /* see the bottom of while() below */
 			goto REPEAT_DONE; /* match_max(q, s, r_bytes_max + 1) below */
@@ -154,7 +152,7 @@ static int encode_any2(
 			if (!match_max((q = in0 + off0), s, r_bytes_max + 1))
 				continue;
 			r_end = crystal_lz4kd_repeat_end(q, s, in_end_safe,
-						   in_end, simd);
+						   in_end);
 			r_start = repeat_start(q, s, nr0, in1);
 			if (r_bytes_max > (uint_fast32_t)(r_end - r_start))
 				continue;
@@ -190,7 +188,6 @@ int crystal_lz4kd_encode_delta(
 	unsigned out_limit)
 {
 	const unsigned io_min = in_max < out_max ? in_max : out_max;
-	struct crystal_lz4kd_simd simd = { };
 	uintptr_t in0_addr = (uintptr_t)in0;
 	uintptr_t in_addr = (uintptr_t)in;
 	uintptr_t state_end;
@@ -215,10 +212,9 @@ int crystal_lz4kd_encode_delta(
 	*((uint8_t*)out) = 0; /* header */
 	if (unlikely(nr_encoded_bytes_max(in_max, NR_8KB_LOG2) > out_max))
 		ret = encode_any2(state, in0, in, (const u8 *)in + in_max,
-			out, (u8 *)out + out_max, NR_8KB_LOG2, true, &simd);
+			out, (u8 *)out + out_max, NR_8KB_LOG2, true);
 	else
 		ret = encode_any2(state, in0, in, (const u8 *)in + in_max,
-			out, (u8 *)out + out_limit, NR_8KB_LOG2, false, &simd);
-	crystal_lz4kd_simd_finish(&simd);
+			out, (u8 *)out + out_limit, NR_8KB_LOG2, false);
 	return ret;
 }

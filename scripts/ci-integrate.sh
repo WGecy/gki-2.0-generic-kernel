@@ -61,7 +61,6 @@
 #                          off = 不拦截 (init/服务可自由切换)
 #                          cpq = 只拒绝切到 cpq (澎湃OS4 的 init.qti 会写 cpq)
 #                          all = 任何非 adios 的切换请求都拒绝
-#    --allow-rej           允许存在 .rej (默认: 出现 .rej 即失败)
 #    -h | --help           显示帮助
 #
 #  退出码: 0 成功 / 非 0 失败 (失败原因见 [FAIL] 行)
@@ -95,7 +94,6 @@ UNICODE_PATCH="fusebpf-unicode-bypass-fix.patch"
 LZ4KDS_DRIVER="crystal_hybridswap"
 LZ4KDS_MODULE_PATCH="lz4kds-builtin-modules.patch"
 ADIOS_LOCK="off"
-ALLOW_REJ=0
 BBRV3_PATCH="0001-net-tcp-backport-BBRv3-to-android15-6.6.patch"
 BBRV3_PATCH_SHA256="1169d3970c4c67d12bcf26f18dc203e2d28570e38300ec3ef6ca333c9491d099"
 BBRV3_BASELINE_SUBLEVEL="165"
@@ -129,7 +127,6 @@ while [ $# -gt 0 ]; do
     --adios-lock)      ADIOS_LOCK="${2:?}"; shift 2 ;;
     --adios-lock=*)    ADIOS_LOCK="${1#*=}"; shift ;;
     --no-adios-lock)   ADIOS_LOCK="off"; shift ;;
-    --allow-rej)       ALLOW_REJ=1; shift ;;
     -h|--help)         usage; exit 0 ;;
     *)                 die "未知参数: $1 (用 --help 查看用法)" ;;
   esac
@@ -239,25 +236,35 @@ verify_marker() {  # verify_marker FILE MARKER DESC
   ok "校验通过: $3"
 }
 
-apply_patch_file() {  # apply_patch_file FILE DESC  (返回非 0 表示有 hunk 未应用)
-  local pfile="$1" desc="$2" out snap ignored
-  [ -f "$pfile" ] || die "补丁不存在: $pfile"
+retry() {  # retry COMMAND...：短暂网络错误最多尝试三次
+  local attempt
+  for attempt in 1 2 3; do
+    "$@" && return 0
+    [ "$attempt" -lt 3 ] && sleep "$((attempt * 2))"
+  done
+  return 1
+}
 
-  snap="$(mktemp)"
-  find "$COMMON" -name '*.rej' 2>/dev/null | sort > "$snap"
+apply_patch_file() {  # apply_patch_file FILE DESC [ALLOW_FUZZ]；固定补丁默认严格应用
+  local pfile="$1" desc="$2" allow_fuzz="${3:-0}" out snap ignored
+  [ -f "$pfile" ] || die "补丁不存在: $pfile"
 
   if git -C "$COMMON" apply --check "$pfile" 2>/dev/null; then
     git -C "$COMMON" apply "$pfile"
-    rm -f "$snap"
     ok "$desc: git apply 成功"
     return 0
   fi
   if git -C "$COMMON" apply --check -R "$pfile" 2>/dev/null; then
-    rm -f "$snap"
     warn "$desc: 已应用, 跳过"
     return 0
   fi
+  if [ "$allow_fuzz" != 1 ]; then
+    warn "$desc: git apply 检查失败；固定基线补丁禁止 patch -F3 模糊回退"
+    return 1
+  fi
 
+  snap="$(mktemp)"
+  find "$COMMON" -name '*.rej' 2>/dev/null | sort > "$snap"
   if out="$(patch -d "$COMMON" -p1 -F3 -N --batch --no-backup-if-mismatch < "$pfile" 2>&1)"; then
     printf '%s\n' "$out"
     rm -f "$snap"
@@ -302,8 +309,8 @@ stage_ksu() {
   # 浅克隆在 CI 里既不稳也不准。
   ksu_clone() {
     rm -rf "$ksu_dir"
-    git clone --filter=blob:none --no-checkout "$KSU_REPO" "$ksu_dir" \
-      || die "克隆 BakaSU 失败: $KSU_REPO"
+    retry git clone --filter=blob:none --no-checkout "$KSU_REPO" "$ksu_dir" \
+      || die "克隆 BakaSU 失败（已重试）: $KSU_REPO"
     git -C "$ksu_dir" sparse-checkout init --cone
     # kernel/include/uapi 是指向仓库根 uapi/ 的相对软链接, 只取 kernel/ 会把它拉成断链,
     # 编译时 #include "uapi/supercall.h" 直接失败 —— 所以 uapi/ 必须一起取。
@@ -317,14 +324,11 @@ stage_ksu() {
 
   if [ -d "$ksu_dir/.git" ] && [ ! -f "$ksu_dir/.git/shallow" ]; then
     log "更新已有 BakaSU 副本: $ksu_dir"
-    # 更新失败 (网络抖动) 时退用本地已有副本, 不要因为拉取失败整体挂掉
-    if git -C "$ksu_dir" fetch --filter=blob:none origin "$KSU_BRANCH" >/dev/null 2>&1; then
-      git -C "$ksu_dir" sparse-checkout set kernel uapi
-      if ! git -C "$ksu_dir" checkout -q -B "$KSU_BRANCH" FETCH_HEAD 2>/dev/null; then
-        git -C "$ksu_dir" checkout -q --detach FETCH_HEAD
-      fi
-    else
-      warn "BakaSU 更新失败 (网络?), 使用本地已有副本"
+    retry git -C "$ksu_dir" fetch --filter=blob:none origin "$KSU_BRANCH" \
+      || die "BakaSU 分支更新失败（已重试），拒绝静默使用旧副本: $KSU_BRANCH"
+    git -C "$ksu_dir" sparse-checkout set kernel uapi
+    if ! git -C "$ksu_dir" checkout -q -B "$KSU_BRANCH" FETCH_HEAD 2>/dev/null; then
+      git -C "$ksu_dir" checkout -q --detach FETCH_HEAD
     fi
   else
     # 不存在, 或者是旧脚本留下的 --depth 1 浅克隆 (会让 Kbuild 触发 fetch --unshallow)
@@ -422,15 +426,13 @@ stage_susfs() {
   local patch_name="50_add_susfs_in_gki-${ANDROID_VERSION}-${KERNEL_VERSION}.patch"
 
   if [ -d "$susfs_dir/.git" ]; then
-    # 同 stage_ksu: 拉取失败时退用本地已有副本
-    if git -C "$susfs_dir" fetch --depth 1 origin "$SUSFS_BRANCH" 2>&1 | tail -2; then
-      git -C "$susfs_dir" checkout -q -B "$SUSFS_BRANCH" FETCH_HEAD
-    else
-      warn "SUSFS 更新失败 (网络?), 使用本地已有版本"
-    fi
+    retry git -C "$susfs_dir" fetch --depth 1 origin "$SUSFS_BRANCH" \
+      || die "SUSFS 分支更新失败（已重试），拒绝静默使用旧副本: $SUSFS_BRANCH"
+    git -C "$susfs_dir" checkout -q -B "$SUSFS_BRANCH" FETCH_HEAD
   else
     rm -rf "$susfs_dir"
-    git clone --depth 1 -b "$SUSFS_BRANCH" "$SUSFS_REPO" "$susfs_dir"
+    retry git clone --depth 1 -b "$SUSFS_BRANCH" "$SUSFS_REPO" "$susfs_dir" \
+      || die "SUSFS 克隆失败（已重试）: $SUSFS_REPO @ $SUSFS_BRANCH"
   fi
   SUSFS_COMMIT="$(git -C "$susfs_dir" rev-parse --short HEAD)"
   log "SUSFS commit: $SUSFS_COMMIT ($SUSFS_BRANCH)"
@@ -453,7 +455,8 @@ stage_susfs() {
     ok "fs/proc/base.c: 已补 #include <linux/dma-buf.h> (SUSFS 锚点)"
   fi
 
-  apply_patch_file "$COMMON/$patch_name" "SUSFS 主补丁" || die "SUSFS 主补丁未完整应用: $patch_name"
+  # SUSFS 跟随可变上游分支，只有它允许经过审查的 fuzz 兼容路径。
+  apply_patch_file "$COMMON/$patch_name" "SUSFS 主补丁" 1 || die "SUSFS 主补丁未完整应用: $patch_name"
 
   # 6.6 上下文修复 (hunk 失配时补齐 susfs_def.h): 与老项目 build.yml 等价
   if grep -qE 'SUSFS_IS_INODE_SUS_MAP|susfs_is_current_proc_umounted|SUSFS_IS_INODE_OPEN_REDIRECT' "$base_c" \
@@ -819,23 +822,14 @@ stage_defconfig() {
   #   * 驱动自带完整 zram 数据面并注册 zram-control/class/zram0, 与通用 CONFIG_ZRAM 互斥 -> 关闭通用 ZRAM。
   #   * CONFIG_CRYSTAL_HYBRIDSWAP=y 把私有 zram + SDDC 管理器 + LZ4KD 编解码内建进 vmlinux; CI 只编
   #     Image, 内建后默认算法与 SDDC 才随内核到达设备, 不再依赖任何外部 zram.ko。
-  #   * CONFIG_ZSMALLOC=y: 驱动复用内核 zsmalloc 存放压缩流/DELTA 对象 (Kconfig select, 这里显式固化)。
-  #   * SDDC=y 开启 REF/ALIAS/DELTA 跨页相似性去重; SDDC_LZ4KD=y 提供普通+delta 的 LZ4KD 私有后端;
-  #     SDDC_ZMS_NATIVE=y 让写回 ZMS 时原生保留 DELTA/ALIAS 线格式 (参考实现默认开启)。
-  #   * CRYSTAL_HYBRIDSWAP_ZRAM_DEF_COMP="lz4kds" -> 开机默认 [lz4kds]; 不加 primary 算法锁,
-  #     保留 sysfs comp_algorithm/recomp_algorithm 的内核正常语义。
+  #   * ZSMALLOC/WRITEBACK 由 Kconfig select，SDDC/LZ4KD/ZMS_NATIVE/默认算法由 Kconfig default 提供；
+  #     这里不重复写入，CI 对 olddefconfig 后的最终 .config 逐项断言，避免配置漂移。
+  #   * 不加 primary 算法锁，保留 sysfs comp_algorithm/recomp_algorithm 的内核正常语义。
   #   * 同名厂商 zram.ko/zsmalloc.ko/lzo*.ko 的加载请求由 module/main.c 补丁静默成功跳过。
   if [ "$ENABLE_LZ4KDS" = 1 ]; then
     disable_config "$defconfig" 'CONFIG_ZRAM'
     enable_config "$defconfig" 'CONFIG_CRYPTO_LZO=y'
-    enable_config "$defconfig" 'CONFIG_ZSMALLOC=y'
     enable_config "$defconfig" 'CONFIG_CRYSTAL_HYBRIDSWAP=y'
-    enable_config "$defconfig" 'CONFIG_CRYSTAL_HYBRIDSWAP_ZRAM_WRITEBACK=y'
-    enable_config "$defconfig" 'CONFIG_CRYSTAL_HYBRIDSWAP_ZRAM_TRACK_ENTRY_ACTIME=y'
-    enable_config "$defconfig" 'CONFIG_CRYSTAL_HYBRIDSWAP_SDDC=y'
-    enable_config "$defconfig" 'CONFIG_CRYSTAL_HYBRIDSWAP_SDDC_LZ4KD=y'
-    enable_config "$defconfig" 'CONFIG_CRYSTAL_HYBRIDSWAP_SDDC_ZMS_NATIVE=y'
-    set_config_value "$defconfig" 'CONFIG_CRYSTAL_HYBRIDSWAP_ZRAM_DEF_COMP="lz4kds"'
 
     # modules.bzl 是 GKI 供设备侧构建/打包模块的清单; zram 与 zsmalloc 已内建, 对应模块条目同步移除。
     local bzl="$COMMON/modules.bzl"
@@ -919,8 +913,7 @@ if [ -n "$REJ_LIST" ]; then
     printf '  --- %s ---\n' "$f"
     sed -n '1,20p' "$f" | sed 's/^/    /'
   done <<< "$REJ_LIST"
-  [ "$ALLOW_REJ" = 1 ] || die "补丁未完整应用 (如确认无碍可用 --allow-rej 跳过)"
-  warn "--allow-rej: 继续"
+  die "补丁未完整应用；请重基补丁，禁止携带 .rej 继续构建"
 fi
 
 log "================ 集成摘要 ================"

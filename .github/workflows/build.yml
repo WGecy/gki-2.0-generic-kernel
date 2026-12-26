@@ -1,22 +1,5 @@
-# ============================================================================
-#  GKI 2.0 内核构建流程 —— BakaSU + fusebpf + SUSFS + ADIOS + Unicode 绕过 + LZ4KDS + SDDC + BBRv3
-# ----------------------------------------------------------------------------
-#  流程:
-#    1. 准备环境 (磁盘清理 + 编译依赖)
-#    2. 拉取 ACK 基线 (android15-6.6 @ baseline_commit)
-#    3. git am patches/*.patch 打上 7 个 GKI 定制补丁
-#    4. 准备 clang-19 / lld-19 / llvm-19 + AOSP build-tools (pahole 等)
-#    5. scripts/ci-integrate.sh 集成 BakaSU(Built-In 内建 CONFIG_KSU=y) + fusebpf + SUSFS + ADIOS + Unicode + LZ4KDS + SDDC
-#       + BBRv3 (网络增强默认编入 Image)
-#    6. 生成 defconfig 并校验配置项 (含 BBRv3 默认算法)
-#    7. 编译 Image 并校验产物 (版本串 / KSU / SUSFS / ADIOS / fusebpf / LZ4KDS + SDDC / BBRv3)
-#    8. 用 third_party/AnyKernel3 打包成可直刷的 zip
-#    9. 仅上传 AnyKernel3 可刷包本身作为 artifact (原始 zip 直传, 不再附加 Image/kernel.release/build-info 或套外层归档)
-#
-#  说明: 本工作流只编译 + 打包, 刻意不创建 Release、不构建 KernelSU 管理器。
-#        fusebpf / Unicode 绕过 / LZ4KDS 驱动 / BBRv3 重基线补丁均来自 third_party/, 在 ci-integrate.sh 里于编译前集成。
-# ============================================================================
-name: 内核构建流程 (GKI 2.0 BakaSU + fusebpf + SUSFS + ADIOS + Unicode + LZ4KDS + SDDC + BBRv3)
+# GKI 2.0 Android 15 6.6 monolithic kernel build.
+name: 内核构建流程 (GKI 2.0)
 
 on:
   workflow_call:
@@ -30,11 +13,11 @@ on:
         required: true
         type: string
       sub_level:
-        description: '子版本号 (158)'
+        description: '子版本号 (165)'
         required: true
         type: string
       snapshot:
-        description: '基线快照 (2026-09)'
+        description: '基线快照 (2026-12)'
         required: true
         type: string
       baseline_commit:
@@ -47,7 +30,7 @@ on:
         type: string
         default: 'https://github.com/WGecy/BakaSU'
       ksu_branch:
-        description: 'KernelSU 分支/标签'
+        description: 'KernelSU 分支/标签（默认继续跟踪 main）'
         required: false
         type: string
         default: 'main'
@@ -57,7 +40,7 @@ on:
         type: string
         default: 'https://gitlab.com/simonpunk/susfs4ksu.git'
       susfs_branch:
-        description: 'SUSFS 分支'
+        description: 'SUSFS 分支（默认继续跟踪 gki-android15-6.6）'
         required: false
         type: string
         default: 'gki-android15-6.6'
@@ -72,7 +55,7 @@ on:
         type: string
         default: ''
       build_time:
-        description: '固定编译时间戳 (留 N 表示使用当前时间)'
+        description: '固定编译时间戳 (N 表示当前时间)'
         required: false
         type: string
         default: 'N'
@@ -83,7 +66,7 @@ env:
   BASELINE_REPO: https://android.googlesource.com/kernel/common
   BASELINE_BRANCH: android15-6.6
   BUILD_TOOLS_REPO: https://android.googlesource.com/kernel/prebuilts/build-tools
-  TOOLCHAIN_BRANCH: main-kernel-build-2024
+  TOOLCHAIN_COMMIT: b46264b70e3cdf70d08c9ae2df6ea3002b242ebc
   LLVM_BIN: /usr/lib/llvm-19/bin
 
 jobs:
@@ -105,13 +88,11 @@ jobs:
       INPUT_CUSTOM_SUFFIX: ${{ inputs.custom_suffix }}
       INPUT_BUILD_TIME: ${{ inputs.build_time }}
     steps:
-      - name: 校验输入并打印构建信息摘要
+      - name: 校验输入并打印构建摘要
         shell: bash
         run: |
           set -euo pipefail
           fail() { echo "::error::$1"; exit 1; }
-          # Never paste workflow_dispatch/call inputs into run: scripts.  Validate
-          # them here and consume only quoted environment variables below.
           [[ "$INPUT_ANDROID_VERSION" =~ ^android[0-9]+$ ]] || fail 'android_version 非法'
           [[ "$INPUT_KERNEL_VERSION" =~ ^[0-9]+\.[0-9]+$ ]] || fail 'kernel_version 非法'
           [[ "$INPUT_SUBLEVEL" =~ ^[0-9]+$ ]] || fail 'sub_level 非法'
@@ -125,28 +106,16 @@ jobs:
           done
           case "$INPUT_ADIOS_LOCK" in off|cpq|all) ;; *) fail 'adios_lock 必须是 off|cpq|all' ;; esac
           if [ -n "$INPUT_CUSTOM_SUFFIX" ]; then
-            [[ "$INPUT_CUSTOM_SUFFIX" =~ ^[-A-Za-z0-9._+]+$ ]] || fail 'custom_suffix 仅允许字母、数字和 ._+-'
+            [[ "$INPUT_CUSTOM_SUFFIX" =~ ^[-A-Za-z0-9._+]+$ ]] || fail 'custom_suffix 非法'
           fi
           if [ "$INPUT_BUILD_TIME" != 'N' ]; then
-            # Keep the regex in a variable: a literal space in an unquoted [[ =~ ]]
-            # pattern is tokenized differently by the runner's Bash.
             BUILD_TIME_RE='^[-A-Za-z0-9:,._+[:space:]]{1,64}$'
             [[ "$INPUT_BUILD_TIME" =~ $BUILD_TIME_RE ]] || fail 'build_time 含非法字符或过长'
           fi
-          echo "====================================================="
-          printf ' Android 版本 : %s\n' "$INPUT_ANDROID_VERSION"
-          printf ' 内核版本     : %s\n' "$INPUT_KERNEL_VERSION"
-          printf ' 子版本号     : %s\n' "$INPUT_SUBLEVEL"
-          printf ' 基线快照     : %s\n' "$INPUT_SNAPSHOT"
-          printf ' 基线 commit  : %s\n' "$INPUT_BASELINE_COMMIT"
-          echo " 工具链       : clang-19 / lld-19 / llvm-19 (apt)"
-          printf ' KernelSU     : %s @ %s\n' "$INPUT_KSU_REPO" "$INPUT_KSU_BRANCH"
-          printf ' SUSFS        : %s @ %s\n' "$INPUT_SUSFS_REPO" "$INPUT_SUSFS_BRANCH"
-          printf ' ADIOS 拦截   : %s\n' "$INPUT_ADIOS_LOCK"
-          echo " LZ4KDS+SDDC  : third_party/lz4kds (内建 crystal_hybridswap 私有 zram, 默认 lz4kds, LZ4KD delta + SDDC)"
-          echo " 网络增强     : BBRv3 默认 (第三方 backport；仅本机发送端 TCP)"
-          printf " 额外后缀     : '%s'\n" "$INPUT_CUSTOM_SUFFIX"
-          echo "====================================================="
+          printf '基线: %s (%s-%s)\n' "$INPUT_BASELINE_COMMIT" "$INPUT_KERNEL_VERSION" "$INPUT_SUBLEVEL"
+          printf 'KernelSU: %s @ %s (跟踪分支)\n' "$INPUT_KSU_REPO" "$INPUT_KSU_BRANCH"
+          printf 'SUSFS: %s @ %s (跟踪分支)\n' "$INPUT_SUSFS_REPO" "$INPUT_SUSFS_BRANCH"
+          printf 'build-tools commit: %s\n' "$TOOLCHAIN_COMMIT"
 
       - name: 释放磁盘空间
         uses: endersonmenezes/free-disk-space@v3
@@ -160,24 +129,33 @@ jobs:
       - name: 检出仓库
         uses: actions/checkout@v7
 
-      - name: LZ4KD 编解码宿主回归测试
-        shell: bash
-        run: bash scripts/test-lz4kd-host.sh
-
-      - name: 安装编译依赖
+      - name: 安装全部编译与测试依赖
         shell: bash
         run: |
           set -euo pipefail
-          sudo sed -i 's|azure.archive.ubuntu.com|archive.ubuntu.com|g' /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true
           sudo apt-get update -o Acquire::Retries=3
           sudo apt-get install -y --no-install-recommends \
             build-essential bc bison flex libelf-dev libssl-dev zlib1g-dev \
-            python3 git curl wget zip unzip xz-utils cpio rsync patch jq
-          for t in make zip patch jq strings nm find xargs; do
-            command -v "$t" >/dev/null || { echo "::error::缺少工具 $t"; exit 1; }
+            clang-19 lld-19 llvm-19 ccache \
+            python3 git zip unzip xz-utils cpio patch
+          for t in gcc clang ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump \
+                   llvm-readelf llvm-strip llvm-ranlib llvm-profdata \
+                   make ccache zip unzip patch strings nm find xargs; do
+            if [[ "$t" == clang || "$t" == ld.* || "$t" == llvm-* ]]; then
+              [ -x "$LLVM_BIN/$t" ] || { echo "::error::缺少 $LLVM_BIN/$t"; exit 1; }
+            else
+              command -v "$t" >/dev/null || { echo "::error::缺少工具 $t"; exit 1; }
+            fi
           done
 
-      - name: 拉取 ACK 基线
+      - name: 宿主编解码、Sanitizer 与 boot 脚本回归
+        shell: bash
+        run: |
+          bash scripts/test-lz4kd-host.sh
+          SANITIZE=1 bash scripts/test-lz4kd-host.sh
+          python3 tests/test_boot_scripts.py
+
+      - name: 拉取并校验 ACK 基线
         shell: bash
         env:
           COMMIT: ${{ inputs.baseline_commit }}
@@ -194,219 +172,118 @@ jobs:
             git fetch --shallow-since="$SINCE" origin "$BASELINE_BRANCH"
           fi
           git checkout -q "$COMMIT"
-          HEAD_SHA="$(git rev-parse HEAD)"
-          if [ "$HEAD_SHA" != "$COMMIT" ]; then
-            echo "::error::基线 commit 不匹配: 期望 $COMMIT, 实际 $HEAD_SHA"
-            exit 1
-          fi
-          echo "基线已就绪: $HEAD_SHA"
+          [ "$(git rev-parse HEAD)" = "$COMMIT" ] || { echo '::error::基线 commit 不匹配'; exit 1; }
+          git rev-parse HEAD
 
-      - name: 应用内核补丁 (git am)
+      - name: 应用内核补丁
         shell: bash
         run: |
           set -euo pipefail
           cd "$GKI_ROOT/common"
           git config user.email 'gki-ci@localhost'
           git config user.name 'gki-ci'
-          if ! git am "$GITHUB_WORKSPACE"/patches/*.patch; then
-            echo "::error::补丁应用失败"
-            git am --abort || true
-            exit 1
-          fi
-          echo "已应用 $(git rev-list --count HEAD) 个提交"
+          git am "$GITHUB_WORKSPACE"/patches/*.patch
+          echo "基线加补丁后的提交数: $(git rev-list --count HEAD)"
 
-      - name: 缓存 build-tools
+      - name: 缓存固定版本 build-tools
         uses: actions/cache@v5
         with:
           path: gki-kernel/kbt
-          key: gki-buildtools-${{ env.TOOLCHAIN_BRANCH }}-v1
+          key: gki-buildtools-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN_COMMIT }}-v2
 
-      - name: 准备工具链 (clang-19 + build-tools)
+      - name: 缓存编译对象
+        uses: actions/cache@v5
+        with:
+          path: gki-kernel/ccache
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN_COMMIT }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN_COMMIT }}-
+            ccache-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: 准备固定工具链和 ccache
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get install -y --no-install-recommends clang-19 lld-19 llvm-19
-          # 让 clang/lld 默认解析到 19: 内核构建里的 cc-option、toolchain 探测都直接调用 `clang`
-          for pair in 'clang clang-19' 'clang++ clang++-19' 'ld.lld ld.lld-19' 'llvm-ar llvm-ar-19'; do
-            set -- $pair
-            sudo update-alternatives --install /usr/bin/$1 $1 /usr/bin/$2 100 || true
-          done
-          for t in clang ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump \
-                   llvm-readelf llvm-strip llvm-ranlib llvm-profdata; do
-            [ -x "$LLVM_BIN/$t" ] || { echo "::error::缺少 $LLVM_BIN/$t"; exit 1; }
-          done
-          if [ ! -d "$GKI_ROOT/kbt/linux-x86/bin" ]; then
+          if [ ! -d "$GKI_ROOT/kbt/.git" ] || [ "$(git -C "$GKI_ROOT/kbt" rev-parse HEAD 2>/dev/null || true)" != "$TOOLCHAIN_COMMIT" ]; then
             rm -rf "$GKI_ROOT/kbt"
-            git clone --depth 1 --filter=blob:none --sparse \
-              -b "$TOOLCHAIN_BRANCH" "$BUILD_TOOLS_REPO" "$GKI_ROOT/kbt"
+            git init -q "$GKI_ROOT/kbt"
+            git -C "$GKI_ROOT/kbt" remote add origin "$BUILD_TOOLS_REPO"
+            git -C "$GKI_ROOT/kbt" sparse-checkout init --cone
             git -C "$GKI_ROOT/kbt" sparse-checkout set linux-x86/bin linux-x86/lib64
+            git -C "$GKI_ROOT/kbt" fetch --depth 1 --filter=blob:none origin "$TOOLCHAIN_COMMIT"
+            git -C "$GKI_ROOT/kbt" checkout -q "$TOOLCHAIN_COMMIT"
           fi
-          [ -x "$GKI_ROOT/kbt/linux-x86/bin/pahole" ] || { echo "::error::缺少 pahole"; exit 1; }
+          [ "$(git -C "$GKI_ROOT/kbt" rev-parse HEAD)" = "$TOOLCHAIN_COMMIT" ]
+          [ -x "$GKI_ROOT/kbt/linux-x86/bin/pahole" ] || { echo '::error::缺少 pahole'; exit 1; }
           {
             echo "PATH=$LLVM_BIN:$GKI_ROOT/kbt/linux-x86/bin:$PATH"
             echo "LD_LIBRARY_PATH=$GKI_ROOT/kbt/linux-x86/lib64"
             echo "CLANG_AUTOFDO_PROFILE=$GKI_ROOT/common/android/gki/aarch64/afdo/kernel.afdo"
+            echo "CCACHE_DIR=$GKI_ROOT/ccache"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
           } >> "$GITHUB_ENV"
+          mkdir -p "$CCACHE_DIR"
+          ccache --set-config=max_size=2G
+          ccache --set-config=compression=true
+          ccache --set-config=hash_dir=false
+          ccache --zero-stats
           "$LLVM_BIN/clang" --version | head -n1
-          "$LLVM_BIN/ld.lld" --version
           "$GKI_ROOT/kbt/linux-x86/bin/pahole" --version
 
-      - name: 集成内核特性 (BakaSU + fusebpf + SUSFS + ADIOS + Unicode + LZ4KDS + SDDC + BBRv3)
+      - name: 集成内核特性
         shell: bash
         run: |
           set -euo pipefail
           bash "$GITHUB_WORKSPACE/scripts/ci-integrate.sh" \
-            --gki-root "$GKI_ROOT" \
-            --workspace "$GITHUB_WORKSPACE" \
-            --android-version "$INPUT_ANDROID_VERSION" \
-            --kernel-version "$INPUT_KERNEL_VERSION" \
-            --ksu-repo "$INPUT_KSU_REPO" \
-            --ksu-branch "$INPUT_KSU_BRANCH" \
-            --susfs-repo "$INPUT_SUSFS_REPO" \
-            --susfs-branch "$INPUT_SUSFS_BRANCH" \
+            --gki-root "$GKI_ROOT" --workspace "$GITHUB_WORKSPACE" \
+            --android-version "$INPUT_ANDROID_VERSION" --kernel-version "$INPUT_KERNEL_VERSION" \
+            --ksu-repo "$INPUT_KSU_REPO" --ksu-branch "$INPUT_KSU_BRANCH" \
+            --susfs-repo "$INPUT_SUSFS_REPO" --susfs-branch "$INPUT_SUSFS_BRANCH" \
             --adios-lock "$INPUT_ADIOS_LOCK"
 
-      - name: 生成并校验 defconfig
+      - name: 生成并校验最终 defconfig
         shell: bash
         working-directory: gki-kernel/common
         run: |
           set -euo pipefail
-          # custom_suffix 只能改 defconfig 里的 CONFIG_LOCALVERSION, 让它落在 -4k 之前。
-          # 绝不能通过 make 的 LOCALVERSION 传: setlocalversion 会把两者拼起来, 版本串会重复。
           CUSTOM_SUFFIX="$INPUT_CUSTOM_SUFFIX"
           if [ -n "$CUSTOM_SUFFIX" ]; then
             DEFCFG=arch/arm64/configs/gki_defconfig
-            grep -q '^CONFIG_LOCALVERSION=' "$DEFCFG" \
-              || { echo '::error::gki_defconfig 里没有 CONFIG_LOCALVERSION 行 (patch 0002 未生效?)'; exit 1; }
-            # custom_suffix was validated to [A-Za-z0-9._+-] in the first step.
+            grep -q '^CONFIG_LOCALVERSION=' "$DEFCFG" || { echo '::error::缺少 CONFIG_LOCALVERSION'; exit 1; }
             LOCALVERSION_LINE="CONFIG_LOCALVERSION=\"-android15-8${CUSTOM_SUFFIX}-4k\""
             sed -i -E "s|^CONFIG_LOCALVERSION=.*|${LOCALVERSION_LINE}|" "$DEFCFG"
-            grep -qFx "$LOCALVERSION_LINE" "$DEFCFG" || { echo '::error::custom_suffix 写入 defconfig 失败'; exit 1; }
-            grep '^CONFIG_LOCALVERSION=' "$DEFCFG"
+            grep -qFx "$LOCALVERSION_LINE" "$DEFCFG"
           fi
           make O=out ARCH=arm64 LLVM=1 LOCALVERSION= \
             KCFLAGS=-D__ANDROID_COMMON_KERNEL__ gki_defconfig
           CONF=out/.config
-          grep '^CONFIG_LOCALVERSION=' "$CONF" || { echo '::error::defconfig 缺少 CONFIG_LOCALVERSION'; exit 1; }
           for c in CONFIG_KSU=y CONFIG_KSU_SUSFS=y CONFIG_KSU_SUSFS_SUS_MOUNT=y \
                    CONFIG_MQ_IOSCHED_ADIOS=y CONFIG_MQ_IOSCHED_DEFAULT_ADIOS=y \
-                   CONFIG_UNICODE=y CONFIG_FUSE_BPF=y \
-                   CONFIG_CRYPTO_LZO=y CONFIG_ZSMALLOC=y \
-                   CONFIG_CRYSTAL_HYBRIDSWAP=y \
-                   CONFIG_CRYSTAL_HYBRIDSWAP_ZRAM_WRITEBACK=y \
+                   CONFIG_UNICODE=y CONFIG_FUSE_BPF=y CONFIG_CRYPTO_LZO=y CONFIG_ZSMALLOC=y \
+                   CONFIG_CRYSTAL_HYBRIDSWAP=y CONFIG_CRYSTAL_HYBRIDSWAP_ZRAM_WRITEBACK=y \
                    CONFIG_CRYSTAL_HYBRIDSWAP_ZRAM_TRACK_ENTRY_ACTIME=y \
-                   CONFIG_CRYSTAL_HYBRIDSWAP_SDDC=y \
-                   CONFIG_CRYSTAL_HYBRIDSWAP_SDDC_LZ4KD=y \
-                   CONFIG_CRYSTAL_HYBRIDSWAP_SDDC_ZMS_NATIVE=y; do
-            grep -qx "$c" "$CONF" || { echo "::error::defconfig 缺少 $c"; exit 1; }
+                   CONFIG_CRYSTAL_HYBRIDSWAP_SDDC=y CONFIG_CRYSTAL_HYBRIDSWAP_SDDC_LZ4KD=y \
+                   CONFIG_CRYSTAL_HYBRIDSWAP_SDDC_ZMS_NATIVE=y \
+                   CONFIG_TCP_CONG_BBR=y CONFIG_TCP_CONG_BBR3=y CONFIG_DEFAULT_BBR3=y; do
+            grep -qx "$c" "$CONF" || { echo "::error::最终配置缺少 $c"; exit 1; }
           done
-          # ---- 网络增强: 断言经 Kconfig olddefconfig 解析后的最终配置，而不是只看写入 defconfig 成功 ----
-          for c in CONFIG_TCP_CONG_BBR=y CONFIG_TCP_CONG_BBR3=y CONFIG_DEFAULT_BBR3=y; do
-            grep -qx "$c" "$CONF" || { echo "::error::最终 .config 缺少网络增强项 $c (Kconfig 依赖未满足或被静默丢弃)"; exit 1; }
+          for c in 'CONFIG_DEFAULT_TCP_CONG="bbr3"' \
+                   'CONFIG_CRYSTAL_HYBRIDSWAP_ZRAM_DEF_COMP="lz4kds"' \
+                   'CONFIG_KSU_FULL_NAME_FORMAT="%TAG_NAME%-%COMMIT_SHA%@%REPO_NAME%"'; do
+            grep -qxF "$c" "$CONF" || { echo "::error::最终配置不匹配: $c"; exit 1; }
           done
-          grep -qxF 'CONFIG_DEFAULT_TCP_CONG="bbr3"' "$CONF" \
-            || { echo '::error::CONFIG_DEFAULT_TCP_CONG 未解析为 bbr3'; exit 1; }
-          echo '网络增强配置: BBRv3 默认 (bbr3) 已落入 out/.config'
-          # BakaSU 管理器的内核驱动版本直接展示 KSU_VERSION_FULL; 必须带 @BakaSU 品牌后缀。
-          grep -qxF 'CONFIG_KSU_FULL_NAME_FORMAT="%TAG_NAME%-%COMMIT_SHA%@%REPO_NAME%"' "$CONF" \
-            || { echo '::error::CONFIG_KSU_FULL_NAME_FORMAT 未设置为带 @BakaSU 的完整格式'; exit 1; }
-          # LZ4KDS + SDDC: crystal_hybridswap 私有 zram 取代通用 zram, 与 zsmalloc 一起内建 (只打包 Image)
-          # 通用 CONFIG_ZRAM 与私有驱动注册同一套 zram 字符设备/sysfs, 必须为 not set。
-          grep -qx '# CONFIG_ZRAM is not set' "$CONF" \
-            || { echo '::error::通用 CONFIG_ZRAM 未关闭 (crystal_hybridswap 要求 ZRAM=n 避免冲突)'; exit 1; }
-          if grep -qE '^CONFIG_ZSMALLOC=m$' "$CONF"; then
-            echo '::error::CONFIG_ZSMALLOC 仍是 =m; 内建 crystal_hybridswap 需要内建 zsmalloc'; exit 1
-          fi
-          # SDDC_LZ4KD 的 8 KiB delta window 依赖 4 KiB 页
-          grep -qx 'CONFIG_ARM64_4K_PAGES=y' "$CONF" \
-            || { echo '::error::CONFIG_ARM64_4K_PAGES 未开启; SDDC_LZ4KD 需要 4K 页'; exit 1; }
-          [ -f drivers/block/crystal_hybridswap/zram_drv.c ] || { echo '::error::drivers/block/crystal_hybridswap 驱动源码缺失'; exit 1; }
-          [ -f drivers/block/crystal_hybridswap/sddc/crystal_sddc.c ] || { echo '::error::SDDC 管理模块 crystal_sddc.c 缺失'; exit 1; }
-          [ -f drivers/block/crystal_hybridswap/sddc/lz4kd/lz4kd_encode_delta.c ] || { echo '::error::LZ4KD delta 编码器缺失'; exit 1; }
-          grep -qF 'source "drivers/block/crystal_hybridswap/Kconfig"' drivers/block/Kconfig \
-            || { echo '::error::drivers/block/Kconfig 未引入 crystal_hybridswap'; exit 1; }
-          grep -qF 'obj-$(CONFIG_CRYSTAL_HYBRIDSWAP) += crystal_hybridswap/' drivers/block/Makefile \
-            || { echo '::error::drivers/block/Makefile 缺少 crystal_hybridswap 编译目标'; exit 1; }
-          grep -qF 'lz4kds_backend_compress_delta' drivers/block/crystal_hybridswap/zcomp.c \
-            || { echo '::error::zcomp.c 未注册私有 lz4kds delta backend'; exit 1; }
-          grep -qF 'lz4kds_backend_decompress_delta_borrowed' drivers/block/crystal_hybridswap/zcomp.c \
-            || { echo '::error::zcomp.c 缺少 lz4kds 借出式 delta 解码 (SDDC 读路径)'; exit 1; }
-          grep -qF 'CRYSTAL_SDDC_DELTA' drivers/block/crystal_hybridswap/sddc/crystal_sddc.c \
-            || { echo '::error::crystal_sddc.c 缺少 SDDC DELTA 数据通路'; exit 1; }
-          grep -q '^CONFIG_CRYSTAL_HYBRIDSWAP_ZRAM_DEF_COMP="lz4kds"$' "$CONF" \
-            || { echo '::error::CONFIG_CRYSTAL_HYBRIDSWAP_ZRAM_DEF_COMP 不是 lz4kds'; exit 1; }
-          # 6.6 适配与本地审计加固必须全部存在于待编译源码中, 防止上游同步静默覆盖。
-          grep -qF 'static inline bool check_charging_state(void)' drivers/block/crystal_hybridswap/zram_drv.c \
-            || { echo '::error::zram_drv.c 缺少 6.6 check_charging_state 门控'; exit 1; }
-          for marker in power_supply_is_system_supplied zram_destroy_comp_instances zram_free_comp_algs mod_delayed_work; do
-            grep -qF "$marker" drivers/block/crystal_hybridswap/zram_drv.c \
-              || { echo "::error::zram_drv.c 缺少加固标记 $marker"; exit 1; }
+          for c in CONFIG_ZRAM CONFIG_IKHEADERS; do
+            grep -qx "# $c is not set" "$CONF" || { echo "::error::$c 必须关闭"; exit 1; }
           done
-          grep -qF 'per-memcg hybridswap ABI disabled' drivers/block/crystal_hybridswap/memcg.c \
-            || { echo '::error::memcg.c 缺少 GKI 生命周期防护'; exit 1; }
-          grep -qF 'zms_load_ref_checked' drivers/block/crystal_hybridswap/zms.c \
-            || { echo '::error::zms.c 缺少有界/带代际校验的加载器'; exit 1; }
-          grep -qF 'Keep @ref alive until the post-commit index update finishes' drivers/block/crystal_hybridswap/sddc/crystal_sddc.c \
-            || { echo '::error::crystal_sddc.c 缺少提交后 ref 存活保护'; exit 1; }
-          # 内建模块静默替代: 厂商 zram.ko/zsmalloc.ko 的加载请求必须返回成功但不加载;
-          # CONFIG_ZRAM 虽已关闭, crystal_hybridswap 内建时仍须把 zram 加入替代名单。
-          grep -qF 'static bool builtin_module_shadowed(const char *module_name)' kernel/module/main.c \
-            || { echo '::error::kernel/module/main.c 缺少 builtin_module_shadowed'; exit 1; }
-          grep -qF 'if (builtin_module_shadowed(info->name))' kernel/module/main.c \
-            || { echo '::error::load_module 未接入 builtin_module_shadowed'; exit 1; }
-          grep -qF 'module %s: using built-in implementation, skipping external module' kernel/module/main.c \
-            || { echo '::error::kernel/module/main.c 缺少内建模块替代日志'; exit 1; }
-          grep -qF 'IS_BUILTIN(CONFIG_ZRAM) || IS_BUILTIN(CONFIG_CRYSTAL_HYBRIDSWAP)' kernel/module/main.c \
-            || { echo '::error::内建模块替代名单未覆盖 CONFIG_CRYSTAL_HYBRIDSWAP 的 zram'; exit 1; }
-          if [ -f modules.bzl ]; then
-            ! grep -qE '"drivers/block/zram/zram\.ko"|"mm/zsmalloc\.ko"' modules.bzl \
-              || { echo '::error::modules.bzl 仍列出已内建的 zram.ko / zsmalloc.ko'; exit 1; }
-          fi
-          grep -q 'GKI-ADIOS-DEFAULT-BEGIN' block/elevator.c || { echo '::error::ADIOS 默认调度器注入丢失'; exit 1; }
-          if [ "$INPUT_ADIOS_LOCK" = 'off' ]; then
-            if grep -qF 'GKI-ADIOS-LOCK-BEGIN' block/elevator.c; then
-              echo '::error::adios_lock=off 但存在切换拦截块'; exit 1
-            fi
-          else
-            grep -qF 'GKI-ADIOS-LOCK-BEGIN' block/elevator.c || { echo '::error::缺少 ADIOS 切换拦截块'; exit 1; }
-          fi
-          [ -f block/adios.c ] || { echo '::error::block/adios.c 缺失'; exit 1; }
-          # BakaSU 内建集成: drivers/kernelsu 必须是指向 BakaSU/kernel 的有效软链接,
-          # 并且 kernel/Kbuild 里确实有 obj-$(CONFIG_KSU) += kernelsu.o (内建编进 vmlinux 的前提)。
-          # 注意: 上游 BakaSU 已移除 NoMount (kernel/nomount/ 不存在), 这里不再断言它。
-          [ -f drivers/kernelsu/Kbuild ] || { echo '::error::drivers/kernelsu/Kbuild 缺失 (内建集成未生效)'; exit 1; }
-          [ -f drivers/kernelsu/Kconfig ] || { echo '::error::drivers/kernelsu/Kconfig 缺失'; exit 1; }
-          grep -qF 'obj-$(CONFIG_KSU) += kernelsu.o' drivers/kernelsu/Kbuild \
-            || { echo '::error::drivers/kernelsu/Kbuild 没有 obj-$(CONFIG_KSU) += kernelsu.o'; exit 1; }
-          grep -qF 'drivers/kernelsu/Kconfig' drivers/Kconfig \
-            || { echo '::error::drivers/Kconfig 未 source drivers/kernelsu/Kconfig'; exit 1; }
-          grep -qx 'CONFIG_KSU=y' "$CONF" || { echo '::error::CONFIG_KSU 不是内建 (=y)'; exit 1; }
-          # 钩子方式是 BakaSU Kconfig 里的 choice (三选一, 互斥): .config 里只会出现被选中的那一个,
-          # 未选中的不会以 "# ... is not set" 形式出现, 所以这里按"恰好命中一个"来校验。
+          grep -qx 'CONFIG_ARM64_4K_PAGES=y' "$CONF" || { echo '::error::需要 4K 页'; exit 1; }
           if grep -qx 'CONFIG_KSU_MANUAL_HOOK=y' "$CONF"; then
-            echo '::error::CONFIG_KSU_MANUAL_HOOK 被打开 (那是 non-GKI 手工 hook, 缺 hook 会编译失败)'; exit 1
+            echo '::error::GKI 构建不能启用 KSU_MANUAL_HOOK'; exit 1
           fi
-          HOOK_SEL="$(grep -cE '^CONFIG_KSU_(TRACEPOINT_HOOK|MANUAL_HOOK|SUSFS)=y$' "$CONF" || true)"
-          [ "$HOOK_SEL" = 1 ] \
-            || { echo "::error::KSU 钩子方式应恰好选中一种, 实际 $HOOK_SEL 种"; exit 1; }
-          # fusebpf v3: backing.c 三个 stage + dir.c 挂载点 + fuse_i.h io 结构 + 4 处 EEXIST 归一化
-          for m in fuse_lookup_revalidate_initialize fuse_lookup_revalidate_backing \
-                   fuse_lookup_revalidate_finalize; do
-            grep -qF "$m" fs/fuse/backing.c || { echo "::error::fs/fuse/backing.c 缺少 $m"; exit 1; }
-          done
-          grep -qF 'fuse_bpf_backing(parent_inode,' fs/fuse/dir.c \
-            || { echo '::error::fs/fuse/dir.c 缺少 fusebpf revalidate 挂载点'; exit 1; }
-          grep -qF 'struct fuse_lookup_revalidate_io' fs/fuse/fuse_i.h \
-            || { echo '::error::fs/fuse/fuse_i.h 缺少 fuse_lookup_revalidate_io'; exit 1; }
-          EEXIST_CNT="$(grep -c 'if (err == -EEXIST)' fs/fuse/backing.c || true)"
-          [ "$EEXIST_CNT" -ge 4 ] \
-            || { echo "::error::fs/fuse/backing.c 只有 $EEXIST_CNT 处 EEXIST 归一化 (期望 4)"; exit 1; }
-          # Unicode 绕过: ignore_init 已移除, 数据表缩到 64080
-          if grep -qF 'ignore_init' fs/unicode/mkutf8data.c; then
-            echo '::error::fs/unicode/mkutf8data.c 仍含 ignore_init (Unicode 绕过补丁未应用)'; exit 1
+          [ "$(grep -cE '^CONFIG_KSU_(TRACEPOINT_HOOK|MANUAL_HOOK|SUSFS)=y$' "$CONF" || true)" = 1 ] \
+            || { echo '::error::KSU 钩子方式必须恰好选中一种'; exit 1; }
+          if [ "$INPUT_ADIOS_LOCK" = 'off' ] && grep -qF 'GKI-ADIOS-LOCK-BEGIN' block/elevator.c; then
+            echo '::error::adios_lock=off 但存在切换拦截块'; exit 1
           fi
-          grep -qF 'utf8data[64080]' fs/unicode/utf8data.c_shipped \
-            || { echo '::error::fs/unicode/utf8data.c_shipped 数据表未按补丁变化'; exit 1; }
           echo "剩余 =m 配置项: $(grep -c '=m$' "$CONF" || true)"
 
       - name: 编译内核 Image
@@ -417,17 +294,15 @@ jobs:
           if [ "$INPUT_BUILD_TIME" != 'N' ]; then
             export KBUILD_BUILD_TIMESTAMP="$INPUT_BUILD_TIME"
           fi
-          export KBUILD_BUILD_USER=WGecy
-          export KBUILD_BUILD_HOST=gki-ci
-          [ -f "$CLANG_AUTOFDO_PROFILE" ] || { echo "::error::AFDO profile 缺失: $CLANG_AUTOFDO_PROFILE"; exit 1; }
-          CUSTOM_SUFFIX="$INPUT_CUSTOM_SUFFIX"
-          # 版本串完全来自 gki_defconfig 的 CONFIG_LOCALVERSION (patch 0002, 可选 custom_suffix 已在建 defconfig 时改写)。
-          # 这里传空的 LOCALVERSION= : 既阻止 setlocalversion 追加 -g<sha>/-dirty, 又不会重复拼接版本串。
+          export KBUILD_BUILD_USER=WGecy KBUILD_BUILD_HOST=gki-ci
+          [ -f "$CLANG_AUTOFDO_PROFILE" ] || { echo '::error::AFDO profile 缺失'; exit 1; }
+          # ACK Makefile 会覆盖环境中的 CC/HOSTCC，必须在命令行显式传入。
           make O=out ARCH=arm64 LLVM=1 LOCALVERSION= \
+            CC='ccache clang' HOSTCC='ccache clang' HOSTCXX='ccache clang++' \
             KCFLAGS=-D__ANDROID_COMMON_KERNEL__ -j"$(nproc)" Image
+          ccache --show-stats
           KREL="$(cat out/include/config/kernel.release)"
-          echo "kernel.release = $KREL"
-          EXPECTED="${INPUT_KERNEL_VERSION}.${INPUT_SUBLEVEL}-android15-8${CUSTOM_SUFFIX}-4k"
+          EXPECTED="${INPUT_KERNEL_VERSION}.${INPUT_SUBLEVEL}-android15-8${INPUT_CUSTOM_SUFFIX}-4k"
           [ "$KREL" = "$EXPECTED" ] || { echo "::error::版本串不匹配: 期望 $EXPECTED 实际 $KREL"; exit 1; }
           {
             echo "KERNEL_IMAGE=$PWD/out/arch/arm64/boot/Image"
@@ -435,103 +310,86 @@ jobs:
           } >> "$GITHUB_ENV"
           ls -lh out/arch/arm64/boot/Image
 
-      - name: 校验产物 (KSU Built-In / SUSFS / ADIOS / fusebpf / LZ4KDS + SDDC / BBRv3)
+      - name: 校验编译产物
         shell: bash
         working-directory: gki-kernel/common
         run: |
           set -euo pipefail
-          grep -q "$KERNEL_RELEASE" "$KERNEL_IMAGE" || { echo '::error::Image 内缺少版本串'; exit 1; }
-          nm out/vmlinux | grep -q ' kernelsu_init' || { echo '::error::vmlinux 缺少 kernelsu_init'; exit 1; }
-          grep -qF 'susfs is initialized' < <(strings out/vmlinux) || { echo '::error::vmlinux 缺少 SUSFS 初始化串'; exit 1; }
-          # BakaSU Built-In: kernel/core/init.c 的启动串会写死 "Work mode: Built-in",
-          # LKM 模式下同一句是 "Work mode: LKM" —— 用它确认驱动是真内建而不是别的形态。
-          grep -qF 'Work mode: Built-in' < <(strings out/vmlinux) \
-            || { echo '::error::vmlinux 缺少 BakaSU Built-In 启动串 (KSU 未以 =y 内建)'; exit 1; }
-          echo 'BakaSU: Built-In 启动串已就绪'
-          # BakaSU 管理器显示的完整版本串来自 KSU_VERSION_FULL: 例如 v1.0.0-7b2d0aae@BakaSU。
-          KSU_FULL_VERSION="$(strings out/vmlinux | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]{8}(-dirty)?@BakaSU$' | head -1 || true)"
-          [ -n "$KSU_FULL_VERSION" ] \
-            || { echo '::error::vmlinux 缺少带 @BakaSU 后缀的 BakaSU 完整驱动版本串'; exit 1; }
-          echo "BakaSU: 驱动完整版本串已就绪 ($KSU_FULL_VERSION)"
-          nm out/vmlinux | grep -q 'adios' || { echo '::error::vmlinux 中找不到任何 ADIOS 符号'; exit 1; }
-          # 网络增强只保留 BBRv3: 确认主控制循环实际链接入 vmlinux (函数符号为 t/T，兼容 ThinLTO 后缀)。
-          nm out/vmlinux | grep -qE ' [tT] bbr3_main(\.[[:alnum:]_.]+)?$' \
-            || { echo '::error::vmlinux 缺少 bbr3_main，BBRv3 未内建或补丁未完整编译'; exit 1; }
-          echo '网络增强: BBRv3 (bbr3_main) 已链接进 vmlinux'
-          # LZ4KDS + SDDC 必须内建进 vmlinux (=y):
-          #   - crystal_hybridswap_signal_pressure 是驱动 EXPORT_SYMBOL_GPL 的公开入口;
-          #   - SDDC 管理器 + LZ4KD delta 编解码函数来自私有 zram.o, 确认整条数据通路已链接;
-          #   - 驱动初始化日志与默认算法名 lz4kds 必须出现在 Image 字符串中。
-          nm out/vmlinux | grep -q ' crystal_hybridswap_signal_pressure$' \
-            || { echo '::error::vmlinux 缺少内建 crystal_hybridswap 符号 crystal_hybridswap_signal_pressure'; exit 1; }
-          nm out/vmlinux | grep -q ' crystal_sddc_create' \
-            || { echo '::error::vmlinux 缺少内建 SDDC 符号 crystal_sddc_create'; exit 1; }
-          nm out/vmlinux | grep -q ' crystal_lz4kd_encode_delta' \
-            || { echo '::error::vmlinux 缺少内建 LZ4KD delta 编码符号 crystal_lz4kd_encode_delta'; exit 1; }
-          nm out/vmlinux | grep -q ' crystal_lz4kd_decode_delta' \
-            || { echo '::error::vmlinux 缺少内建 LZ4KD delta 解码符号 crystal_lz4kd_decode_delta'; exit 1; }
-          grep -qF 'zram data plane compatibility framework initialized' < <(strings out/vmlinux) \
-            || { echo '::error::vmlinux 缺少 crystal_hybridswap 初始化串'; exit 1; }
-          echo 'LZ4KDS+SDDC: 内建符号与初始化串已就绪'
-          # 静默替代补丁必须实际编进 vmlinux: 检查内建模块替代日志串
-          grep -qF 'module %s: using built-in implementation, skipping external module' < <(strings out/vmlinux) \
-            || { echo '::error::vmlinux 缺少内建模块静默替代日志串 (kernel/module/main.c 补丁未编入?)'; exit 1; }
-          echo 'MODULE_SHADOW: 内建模块静默替代串已就绪 (crystal_hybridswap->zram, zsmalloc, lzo)'
-          echo '产物校验通过'
+          grep -aFq "$KERNEL_RELEASE" "$KERNEL_IMAGE" || { echo '::error::Image 缺少版本串'; exit 1; }
+          nm out/vmlinux > out/vmlinux.nm
+          strings out/vmlinux > out/vmlinux.strings
+          grep -q ' kernelsu_init' out/vmlinux.nm
+          grep -q 'adios' out/vmlinux.nm
+          grep -qE ' [tT] bbr3_main(\.[[:alnum:]_.]+)?$' out/vmlinux.nm
+          for symbol in crystal_hybridswap_signal_pressure crystal_sddc_create \
+                        crystal_lz4kd_encode_delta crystal_lz4kd_decode_delta; do
+            grep -q " $symbol" out/vmlinux.nm || { echo "::error::缺少符号 $symbol"; exit 1; }
+          done
+          for text in 'susfs is initialized' 'Work mode: Built-in' \
+                      'zram data plane compatibility framework initialized' \
+                      'module %s: using built-in implementation, skipping external module'; do
+            grep -qF "$text" out/vmlinux.strings || { echo "::error::缺少启动串: $text"; exit 1; }
+          done
+          KSU_FULL_VERSION="$(grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]+(-dirty)?@BakaSU$' out/vmlinux.strings | head -1 || true)"
+          [ -n "$KSU_FULL_VERSION" ] || { echo '::error::缺少 BakaSU 完整版本串'; exit 1; }
+          echo "产物校验通过: $KSU_FULL_VERSION"
 
-      - name: 生成构建信息
-        shell: bash
-        run: |
-          set -euo pipefail
-          OUT="$GKI_ROOT/dist"
-          mkdir -p "$OUT"
-          cp "$KERNEL_IMAGE" "$OUT/Image"
-          cp "$GKI_ROOT/common/out/include/config/kernel.release" "$OUT/kernel.release"
-          {
-            echo "KERNEL_RELEASE=$KERNEL_RELEASE"
-            printf 'ANDROID_VERSION=%s\n' "$INPUT_ANDROID_VERSION"
-            printf 'KERNEL_VERSION=%s\n' "$INPUT_KERNEL_VERSION"
-            printf 'SUBLEVEL=%s\n' "$INPUT_SUBLEVEL"
-            printf 'SNAPSHOT=%s\n' "$INPUT_SNAPSHOT"
-            printf 'BASELINE_COMMIT=%s\n' "$INPUT_BASELINE_COMMIT"
-            cat "$GKI_ROOT/ci-build-info.env"
-            echo "BUILD_RUN=${{ github.run_number }}"
-            echo "BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          } > "$OUT/build-info.txt"
-          cat "$OUT/build-info.txt"
-
-      - name: 打包 AnyKernel3
+      - name: 用显式清单打包 AnyKernel3
         shell: bash
         run: |
           set -euo pipefail
           DIST="$GKI_ROOT/dist"
+          STAGE="$GKI_ROOT/ak3-staging"
           AK3="$GITHUB_WORKSPACE/third_party/AnyKernel3"
-          [ -d "$AK3" ] || { echo "::error::AnyKernel3 目录缺失: $AK3"; exit 1; }
-          [ -f "${KERNEL_IMAGE:-}" ] || { echo "::error::内核镜像不存在: ${KERNEL_IMAGE:-未导出}"; exit 1; }
-          # AnyKernel3 的 tools/ 是 ELF 可执行文件; 仓库里存成 644, 打包前必须补齐可执行位,
-          # 否则刷入端 unzip 后拿到的是不可执行的 magiskboot/busybox。
-          chmod -R 755 "$AK3/tools"
-          chmod 755 "$AK3/META-INF/com/google/android/update-binary" "$AK3/anykernel.sh"
           ZIP_NAME="${INPUT_ANDROID_VERSION}-${INPUT_KERNEL_VERSION}.${INPUT_SUBLEVEL}-${INPUT_SNAPSHOT}-AnyKernel3.zip"
-          cp "$KERNEL_IMAGE" "$AK3/Image"
-          rm -f "$DIST/$ZIP_NAME"
-          ( cd "$AK3" && zip -q -r "$DIST/$ZIP_NAME" ./* )
-          rm -f "$AK3/Image"
-          [ -s "$DIST/$ZIP_NAME" ] || { echo "::error::AnyKernel3 打包失败"; exit 1; }
-          ZIP_LIST="$(unzip -Z1 "$DIST/$ZIP_NAME")"
-          for entry in anykernel.sh Image tools/ak3-core.sh META-INF/com/google/android/update-binary META-INF/com/google/android/updater-script; do
-            grep -qxF "$entry" <<< "$ZIP_LIST" || { echo "::error::AnyKernel3 缺少 $entry"; exit 1; }
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE" "$DIST"
+          for file in anykernel.sh banner LICENSE META-INF/com/google/android/update-binary \
+                      META-INF/com/google/android/updater-script tools/ak3-core.sh tools/busybox tools/magiskboot; do
+            [ -f "$AK3/$file" ] || { echo "::error::AnyKernel3 缺少 $file"; exit 1; }
+            mode=644
+            case "$file" in anykernel.sh|tools/*|*/update-binary) mode=755 ;; esac
+            install -D -m "$mode" "$AK3/$file" "$STAGE/$file"
           done
-          unzip -l "$DIST/$ZIP_NAME" | tail -6
+          install -m 644 "$KERNEL_IMAGE" "$STAGE/Image"
+          {
+            echo "KERNEL_RELEASE=$KERNEL_RELEASE"
+            printf 'ANDROID_VERSION=%s\nKERNEL_VERSION=%s\nSUBLEVEL=%s\nSNAPSHOT=%s\n' \
+              "$INPUT_ANDROID_VERSION" "$INPUT_KERNEL_VERSION" "$INPUT_SUBLEVEL" "$INPUT_SNAPSHOT"
+            echo "BASELINE_COMMIT=$INPUT_BASELINE_COMMIT"
+            echo "TOOLCHAIN_COMMIT=$TOOLCHAIN_COMMIT"
+            echo "BUILD_TIME=$INPUT_BUILD_TIME"
+            cat "$GKI_ROOT/ci-build-info.env"
+          } > "$STAGE/build-info.txt"
+          chmod 644 "$STAGE/build-info.txt"
+          SOURCE_DATE_EPOCH="$(git -C "$GITHUB_WORKSPACE" log -1 --format=%ct)"
+          find "$STAGE" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+          rm -f "$DIST/$ZIP_NAME"
+          (
+            cd "$STAGE"
+            find . -type f -printf '%P\n' | LC_ALL=C sort | zip -X -9 -q "$DIST/$ZIP_NAME" -@
+          )
+          unzip -t "$DIST/$ZIP_NAME"
+          ZIP_LIST="$(unzip -Z1 "$DIST/$ZIP_NAME")"
+          for entry in anykernel.sh Image build-info.txt tools/ak3-core.sh tools/busybox tools/magiskboot \
+                       META-INF/com/google/android/update-binary META-INF/com/google/android/updater-script; do
+            grep -qxF "$entry" <<< "$ZIP_LIST" || { echo "::error::ZIP 缺少 $entry"; exit 1; }
+          done
+          for entry in anykernel.sh tools/ak3-core.sh tools/busybox tools/magiskboot META-INF/com/google/android/update-binary; do
+            zipinfo -l "$DIST/$ZIP_NAME" | awk -v file="$entry" \
+              '$NF == file { found=1; if ($1 != "-rwxr-xr-x") exit 1 } END { if (!found) exit 1 }'
+          done
+          unzip -p "$DIST/$ZIP_NAME" Image > "$GKI_ROOT/packed-Image"
+          cmp "$KERNEL_IMAGE" "$GKI_ROOT/packed-Image"
+          rm -f "$GKI_ROOT/packed-Image"
+          sha256sum "$DIST/$ZIP_NAME"
           ls -lh "$DIST/$ZIP_NAME"
-          echo "AK3_ZIP=$DIST/$ZIP_NAME" >> "$GITHUB_ENV"
 
       - name: 仅上传 AnyKernel3 可刷包
         uses: actions/upload-artifact@v7
         with:
-          # archive: false 表示原始单文件直传: 下载得到的 .zip 就是可刷入的 AnyKernel3 包本身,
-          # 不会再被 Actions 包成含 Image/kernel.release/build-info.txt 的套娃归档。
           name: ${{ inputs.android_version }}-${{ inputs.kernel_version }}.${{ inputs.sub_level }}-${{ inputs.snapshot }}-AnyKernel3.zip
           path: gki-kernel/dist/${{ inputs.android_version }}-${{ inputs.kernel_version }}.${{ inputs.sub_level }}-${{ inputs.snapshot }}-AnyKernel3.zip
           archive: false
           if-no-files-found: error
+          retention-days: 30

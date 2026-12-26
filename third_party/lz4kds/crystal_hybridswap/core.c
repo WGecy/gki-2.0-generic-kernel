@@ -514,23 +514,6 @@ static s64 crystal_hybridswap_clamp_u64_to_s64(u64 val)
 	return val > S64_MAX ? S64_MAX : (s64)val;
 }
 
-static void crystal_hybridswap_atomic64_update_max(atomic64_t *max, s64 val)
-{
-	s64 old;
-
-	if (val <= 0)
-		return;
-
-	old = atomic64_read(max);
-	while (old < val) {
-		s64 prev = atomic64_cmpxchg(max, old, val);
-
-		if (prev == old)
-			break;
-		old = prev;
-	}
-}
-
 static void crystal_hybridswap_record_worker_latency(atomic64_t *total,
 		atomic64_t *max, atomic64_t *slow, atomic64_t *last, u64 ns,
 		const char *worker, int ret)
@@ -539,7 +522,7 @@ static void crystal_hybridswap_record_worker_latency(atomic64_t *total,
 
 	atomic64_add(ns_s64, total);
 	atomic64_set(last, ns_s64);
-	crystal_hybridswap_atomic64_update_max(max, ns_s64);
+	crystal_atomic64_update_max(max, ns_s64);
 	if (ns >= CHS_ZRAM_SLOW_WORK_NS) {
 		atomic64_inc(slow);
 		chs_log_ratelimited(CHS_LOG_WARN,

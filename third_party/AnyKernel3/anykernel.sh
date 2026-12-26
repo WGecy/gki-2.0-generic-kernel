@@ -19,7 +19,6 @@ device.name5=
 supported.versions=
 supported.patchlevels=
 supported.vendorpatchlevels=
-keycheck.timeout=10
 '; } # end properties
 
 
@@ -50,15 +49,9 @@ if [ "$target_kernel" != true ]; then
 fi
 ui_print " " "Target kernel check passed."
 
-# boot install
+# 仅替换内核；flash_boot 保留原 ramdisk，避免无修改的解包/重打包。
 split_boot
-
-if [ -f "$SPLITIMG/ramdisk.cpio" ]; then
-    unpack_ramdisk
-    write_boot
-else
-    flash_boot
-fi
+flash_boot
 
 ui_print " "
 ui_print "GKI 2.0 Generic Kernel flash complete."
